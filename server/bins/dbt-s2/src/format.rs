@@ -8,6 +8,7 @@ use s2_format::{FormatOutcome, describe_refusal};
 use s2_lsp::format::{Occasion, format_file_text, prepare_sqlfmt_command};
 use s2_lsp::protocol::FormatOptions;
 
+use crate::atomic::write_atomically;
 use crate::cli::FormatArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +54,7 @@ pub fn run_format(args: &FormatArgs) -> miette::Result<Exit> {
             FormatOutcome::Formatted(written) => {
                 match writing {
                     Writing::Write => {
-                        if let Err(error) = std::fs::write(&path, &written) {
+                        if let Err(error) = write_atomically(&path, &written) {
                             report(
                                 writing,
                                 &format!("{shown}: cannot be written: {error}"),

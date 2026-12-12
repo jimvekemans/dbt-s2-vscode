@@ -40,7 +40,7 @@ pub struct LoadedProject {
     pub connection: Option<ConnectionStatus>,
 }
 
-/// What `main` set up before any thread ran.
+/// What `main` set up before the command read anything from the environment.
 #[derive(Debug, Default)]
 pub struct PreparedEnvironment {
     pub placeholders: Vec<EnvPlaceholder>,
@@ -63,7 +63,8 @@ impl PreparedEnvironment {
 /// For a command with `--project`: the variables of the env files the editor reads,
 /// then an offline placeholder for every variable the project still lacks. The fork
 /// reads them from the process environment, and changing it is only sound while no
-/// other thread runs: call first in `main`.
+/// other thread reads it: call first in the command, where only its thread and the one
+/// that waits for Ctrl-C exist, and that one never reads the environment.
 pub fn prepare_environment(cli: &Cli) -> miette::Result<PreparedEnvironment> {
     let Some((engine, project)) = find_project(cli) else {
         return Ok(PreparedEnvironment::default());
@@ -86,7 +87,8 @@ pub fn prepare_environment(cli: &Cli) -> miette::Result<PreparedEnvironment> {
         .collect();
     let read = read_env_files(&files, &shell);
     for (name, (value, _)) in &read.variables {
-        // SAFETY: called before any thread exists.
+        // SAFETY: called first in the command: only its thread and the one that waits
+        // for Ctrl-C exist, and that one never reads the environment.
         #[allow(unsafe_code)]
         unsafe {
             std::env::set_var(name, value)
@@ -131,13 +133,14 @@ fn find_project(cli: &Cli) -> Option<(&EngineArgs, &Path)> {
     }
 }
 
-/// Sets the placeholders `options` need. Only sound while no other thread runs.
+/// Sets the placeholders `options` need. Only sound while no other thread reads the
+/// environment: call first in the command (see `prepare_environment`).
 pub fn apply_offline_environment(
     options: &EngineOptions,
 ) -> miette::Result<Vec<EnvPlaceholder>> {
     let placeholders = gather_offline_environment(options).into_diagnostic()?;
     for placeholder in &placeholders {
-        // SAFETY: every caller runs before any thread exists.
+        // SAFETY: every caller runs first in the command, see `prepare_environment`.
         #[allow(unsafe_code)]
         unsafe {
             std::env::set_var(&placeholder.name, &placeholder.value)

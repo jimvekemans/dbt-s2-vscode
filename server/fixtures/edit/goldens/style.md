@@ -17,27 +17,33 @@ The table of the README, of `Explain` and of the setting `dbtS2.lint.disabledRul
 kind, summary. The kind is `wording`, `structure` or `decide`.
 
 ```
-not-equal         wording    `<>` is written `!=`
-alias-as          wording    an alias is introduced with `as`
-join-type         wording    `join` is written `inner join`
-cast-operator     wording    `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
-coalesce          wording    `nvl` and `ifnull` are written `coalesce`
-function-names    wording    `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
-type-names        wording    `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`
-comment-remove    wording    comments that the project asks to remove are removed
-imports-first     structure  every `ref` and `source` is read in an import at the top
-subquery-to-cte   structure  a subquery in `from` or `join` becomes a CTE
-final-cte         structure  the model ends in `select * from final`
-qualify-columns   structure  the columns of a select that reads several inputs carry the name of their input
-case-over-if      structure  `if(c, a, b)` is written `case when c then a else b end`
-case-over-decode  structure  `decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`
-cast-function     decide     `cast(x as t)` and `convert(x, t)` for which no type after `:>` returns the same
-length-bytes      decide     `length(x)` counts bytes, where `char_length(x)` counts characters
-pipes-concat      decide     `a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise
-join-using        decide     `using (…)` returns the joined columns once, where `on` keeps both
-comma-join        decide     tables separated by a comma
-union-distinct    decide     `union` with neither `all` nor `distinct`
-avoid-function    decide     a function that the project asks to avoid
+not-equal            wording    `<>` is written `!=`
+alias-as             wording    an alias is introduced with `as`
+join-type            wording    `join` is written `inner join`
+cast-operator        wording    `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
+coalesce             wording    `nvl` and `ifnull` are written `coalesce`
+function-names       wording    `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
+type-names           wording    `dec` and `real` in a cast, and `fixed` and `numeric` after `:>`, are written `decimal` and `double`
+outer-join           wording    `left join` is written as the project spells outer joins: with or without `outer`
+redundant-else-null  wording    `else null` of a `case` is left out
+order-direction      wording    `asc` in an `order by` is written as the project spells it: left out or written
+count-star           wording    `count(1)` and `count(*)` are written as the project spells them
+keyword-case         wording    SQL keywords are written in the case the project chooses
+comment-remove       wording    comments that the project asks to remove are removed
+imports-first        structure  every `ref` and `source` is read in an import at the top
+subquery-to-cte      structure  a subquery in `from` or `join` becomes a CTE
+final-cte            structure  the model ends in `select * from final`
+qualify-columns      structure  the columns of a select that reads several inputs carry the name of their input
+case-over-if         structure  `if(c, a, b)` is written `case when c then a else b end`
+case-over-decode     structure  `decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`
+cast-function        decide     `cast(x as t)` and `convert(x, t)` for which no type after `:>` returns the same
+length-bytes         decide     `length(x)` counts bytes, where `char_length(x)` counts characters
+pipes-concat         decide     `a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise
+join-using           decide     `using (…)` returns the joined columns once, where `on` keeps both
+comma-join           decide     tables separated by a comma
+is-null-operator     decide     `x = null` and `x != null` are never true: `is null` is meant
+union-distinct       decide     `union` with neither `all` nor `distinct`
+avoid-function       decide     a function that the project asks to avoid
 ```
 
 ## the pair
@@ -355,7 +361,7 @@ block lists them as `line:column-column  text`; the second is the file that is r
 (`dbt_s2_complete.yml`) with the settings it reads.
 
 ```
-2:1-2:5  `styl` is not a key of dbt_s2.yml. The keys are: rules, style. Did you mean `style`?
+2:1-2:5  `styl` is not a key of dbt_s2.yml. The keys are: extends, rules, style. Did you mean `style`?
 5:3-5:6  `off` is written under `rules:`, one line per rule: `comma-join: off`.
 6:14-6:15  `style.final_cte` must be a name of letters, digits and `_`; here it is a number.
 8:12-8:16  `style.imports.style` must be `cte` or `macro`; here it is `view`.
@@ -368,7 +374,7 @@ block lists them as `line:column-column  text`; the second is the file that is r
 16:34-16:50  `style.remove_comments_starting_with` must be a list of texts; here it is a text.
 20:7-20:13  `reason` is not a key of an `avoid_functions` entry. The keys are: name, use, because.
 21:7-21:19  An `avoid_functions` entry needs a `name`.
-22:3-22:14  `unknown_key` is not a key under `style`. The keys are: final_cte, imports, remove_comments_starting_with, avoid_functions.
+22:3-22:14  `unknown_key` is not a key under `style`. The keys are: final_cte, imports, remove_comments_starting_with, avoid_functions, not_equal, alias_as, join_type, outer_join, cast_style, coalesce, union_distinct, order_direction, count_star, else_null, qualify_columns, final_cte_when, sql_case, layout, function_renames, type_renames, custom_rules.
 ```
 
 What the right file reads:

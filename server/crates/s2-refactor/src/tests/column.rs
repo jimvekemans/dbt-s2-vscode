@@ -6,7 +6,7 @@ use s2_sql::SqlText;
 
 use super::golden::apply_change;
 use super::vault::Vault;
-use crate::{ChangeSet, Refusal, Thing, find_column, plan_rename};
+use crate::{ChangeSet, ProjectFiles, Refusal, Thing, World, find_column, plan_rename};
 
 pub(crate) const OLD: &str = "hub_customer_hkey";
 pub(crate) const NEW: &str = "customer_hkey";
@@ -1144,4 +1144,51 @@ fn a_model_rename_onto_a_file_that_exists_is_refused() {
         crate::describe_refusal(&refusal),
         "models/raw_vault/hub_client.yml exists already."
     );
+}
+
+/// Files that give the text of one file shorter after it was read a few times: what a
+/// reader that does not keep a request's files in one state may give.
+struct ShrinkingFiles<'v> {
+    vault: &'v Vault,
+    shrunk: &'static str,
+    reads_left: std::cell::Cell<usize>,
+}
+
+impl ProjectFiles for ShrinkingFiles<'_> {
+    fn read_file(&self, path: &Path) -> Option<String> {
+        if path == Path::new(self.shrunk) {
+            let left = self.reads_left.get();
+            self.reads_left.set(left.saturating_sub(1));
+            if left == 0 {
+                return Some(String::new());
+            }
+        }
+        self.vault.read_file(path)
+    }
+
+    fn list_files(&self) -> Vec<std::path::PathBuf> {
+        self.vault.list_files()
+    }
+}
+
+#[test]
+fn a_file_that_reads_shorter_than_it_did_is_not_a_panic() {
+    let vault = Vault::rename_vault();
+    for reads in 0..12 {
+        let files = ShrinkingFiles {
+            vault: &vault,
+            shrunk: "macros/without_ghost_customer.sql",
+            reads_left: std::cell::Cell::new(reads),
+        };
+        let world = World {
+            project: &vault.project,
+            files: &files,
+            render: &vault.renderer,
+            open: None,
+            unsaved: &[],
+        };
+        if let Ok(thing) = find_column(&world, "hub_customer", OLD) {
+            let _ = plan_rename(&world, &thing, NEW);
+        }
+    }
 }

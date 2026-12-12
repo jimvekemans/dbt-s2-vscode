@@ -8,11 +8,12 @@ use s2_project::CompiledRender;
 use super::StyleRule;
 use super::candidates::{Find, find_candidates};
 use super::comments::find_comment_places;
+use super::custom::CompiledCustomRule;
 use super::file_style::WordCase;
 use super::final_cte::{RenameCte, find_final_cte};
 use super::imports::find_imports_first;
 use super::model_text::Model;
-use super::place::{Place, Placement, find_jinja_blocks};
+use super::place::{Mapped, Place, Placement, find_jinja_blocks};
 use super::project_file::StyleSettings;
 use super::qualify_rule::find_qualify_columns;
 use super::sql::Compiled;
@@ -126,7 +127,13 @@ pub(crate) fn find_places_of(
                 *places = text
                     .view
                     .zip(text.catalog)
-                    .map(|(view, catalog)| find_qualify_columns(view, catalog))
+                    .map(|(view, catalog)| {
+                        find_qualify_columns(
+                            view,
+                            catalog,
+                            reading.settings.qualify_columns,
+                        )
+                    })
                     .unwrap_or_default();
             }
             _ => {}
@@ -134,6 +141,53 @@ pub(crate) fn find_places_of(
         places.sort_by_key(|place| (place.line, place.shown_at.map(|at| at.start)));
     }
     found
+}
+
+/// The places of a rule of the project, in the order of the file, each once however many
+/// renders show it.
+pub(crate) fn find_custom_places(
+    rule: &CompiledCustomRule,
+    text: &Text,
+    reading: &Reading,
+) -> Vec<Place> {
+    let blocks = find_jinja_blocks(text.template);
+    let mut places: Vec<Place> = Vec::new();
+    for render in text.renders {
+        let Some(compiled) = Compiled::read(&render.sql) else {
+            continue;
+        };
+        let find = Find {
+            compiled: &compiled,
+            words: reading.words,
+            settings: reading.settings,
+            conversion_level: reading.conversion_level,
+            types: text.find_render_types(render),
+            source_map: render.source_map.as_ref(),
+        };
+        let placement = Placement {
+            template: text.template,
+            render,
+            blocks: &blocks,
+        };
+        for candidate in rule.find_candidates(&find) {
+            // What the rule's own macro writes is no place to rewrite again.
+            if let (Some(name), Mapped::ByMacro(call)) =
+                (rule.macro_name(), placement.map(candidate.shown_at))
+                && text
+                    .template
+                    .get(call.start..call.end)
+                    .is_some_and(|written| written.contains(&name))
+            {
+                continue;
+            }
+            let place = placement.place(&candidate, &placement.render.sql);
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+    }
+    places.sort_by_key(|place| (place.line, place.shown_at.map(|at| at.start)));
+    places
 }
 
 /// The places of one rule in one render that are not known already.

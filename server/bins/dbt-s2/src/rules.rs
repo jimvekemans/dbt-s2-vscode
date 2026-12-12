@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 
 use miette::miette;
 use s2_refactor::{
-    ImportSettings, ImportStyle, InForce, Place, PlaceKind, PlaceRules, ProjectRule,
-    RuleGroup, RulesInForce, ValueName, describe_rules_from, describe_rules_plainly,
-    find_settings_json, read_project_file_in, read_settings_json, read_settings_scope,
+    CustomRuleMode, ExtendsRoot, ImportSettings, ImportStyle, InForce, Place,
+    PlaceKind, PlaceRules, PresetName, ProjectRule, RuleGroup, RulesInForce, ValueName,
+    describe_rules_from, describe_rules_plainly, find_settings_json,
+    read_project_file_in, read_settings_json, read_settings_scope_in,
 };
 use s2_sql::SqlText;
 use serde_json::{Map, Value, json};
@@ -57,9 +58,11 @@ impl RulesProblemShown {
         )
     }
 
-    /// As `dbt-s2 style` and `dbt-s2 lint` list a problem.
+    /// One shape for `dbt-s2 rules`, `lint` and `style`: the kind of place that said it
+    /// and the file as texts name it (an extended file by its number).
     pub fn to_json(&self) -> Value {
         json!({
+            "place": self.place.kind().id(),
             "file": self.file,
             "line": self.line,
             "column": self.column,
@@ -74,8 +77,6 @@ pub struct RulesRead {
     /// `built in`, `dbt_s2.yml`, `.vscode/settings.json`, `the command line`.
     pub rules_from: Vec<String>,
     pub problems: Vec<RulesProblemShown>,
-    /// The settings file as texts name it, when one was read.
-    settings_file: Option<String>,
 }
 
 impl RulesRead {
@@ -85,7 +86,6 @@ impl RulesRead {
             in_force: RulesInForce::built_in(),
             rules_from: vec![PlaceKind::BuiltIn.describe().to_string()],
             problems: Vec::new(),
-            settings_file: None,
         }
     }
 
@@ -130,7 +130,14 @@ pub fn read_rules(
         Some(file) => {
             let named =
                 read_settings_json(&file.path).map_err(|error| miette!("{error}"))?;
-            Some(read_settings_scope(&named, PlaceKind::WorkspaceSettings))
+            // The same reader as the editor's, so the files that `extends` names are read
+            // from the project's folder, inside its repository.
+            let root = ExtendsRoot::of_project(project.unwrap_or(Path::new(".")));
+            Some(read_settings_scope_in(
+                &named,
+                PlaceKind::WorkspaceSettings,
+                &root,
+            ))
         }
         None => None,
     };
@@ -157,11 +164,41 @@ pub fn read_rules(
         in_force = in_force.then(command_line);
         rules_from.push(PlaceKind::CommandLine.describe().to_string());
     }
+    // What is known only once every place is read: a name that no place defines, a `fix`
+    // without a replacement. Each is shown once, where the place that said it is.
+    let in_force = in_force.finalize();
+    let settings_shown = settings_file.map(|file| file.shown);
+    for problem in in_force.problems() {
+        if problems
+            .iter()
+            .any(|shown| shown.message == problem.message)
+        {
+            continue;
+        }
+        problems.push(match problem.place {
+            Place::ProjectFile { file, line } => RulesProblemShown {
+                place: problem.place,
+                file: file.as_str().to_string(),
+                line: Some(u64::from(line)),
+                column: None,
+                message: problem.message.clone(),
+            },
+            place => RulesProblemShown {
+                place,
+                file: match place {
+                    Place::Extended { .. } => place.describe(),
+                    _ => settings_shown.clone().unwrap_or_else(|| place.describe()),
+                },
+                line: None,
+                column: None,
+                message: problem.message.clone(),
+            },
+        });
+    }
     Ok(RulesRead {
         in_force,
         rules_from,
         problems,
-        settings_file: settings_file.map(|file| file.shown),
     })
 }
 
@@ -308,7 +345,7 @@ fn rules_to_json(read: &RulesRead) -> Value {
         })
         .collect();
     let in_force = &read.in_force;
-    let values = [
+    let original = [
         value_to_json(ValueName::FinalCte, in_force.final_cte(), |name| {
             json!(name)
         }),
@@ -341,12 +378,84 @@ fn rules_to_json(read: &RulesRead) -> Value {
             },
         ),
     ];
+    // The values that came with the presets and `style:` keys of the house style: the
+    // line that says each, as the text lists it.
+    let expanded = ValueName::ALL
+        .into_iter()
+        .filter(|name| !name.is_original())
+        .filter_map(|name| {
+            in_force
+                .option(name)
+                .map(|found| value_to_json(name, found, |line| json!(line)))
+        });
+    let values: Vec<Value> = original.into_iter().chain(expanded).collect();
     json!({
         "rules_from": read.rules_from,
         "rules": rules,
         "values": values,
-        "problems": problems_of_rules_to_json(read),
+        "extends": extends_to_json(in_force),
+        "custom_rules": custom_rules_to_json(in_force),
+        "problems": read.problems_to_json(),
     })
+}
+
+/// What `extends:` brought in: the scope that wrote the entry, and the entry as written.
+fn extends_to_json(in_force: &RulesInForce) -> Vec<Value> {
+    in_force
+        .extended()
+        .iter()
+        .map(|by| {
+            let kind = match PresetName::parse(&by.entry) {
+                Some(_) => "preset",
+                None => "file",
+            };
+            json!({ "scope": by.scope.id(), "entry": by.entry, "kind": kind })
+        })
+        .collect()
+}
+
+/// The rules the project defines, shorthands included: each with its state, the place
+/// that says it, and what it matches and writes.
+fn custom_rules_to_json(in_force: &RulesInForce) -> Vec<Value> {
+    in_force
+        .custom_rules()
+        .iter()
+        .map(|rule| {
+            let state = in_force.custom_state(rule.id());
+            let spec = rule.spec();
+            let mode = match rule.mode() {
+                CustomRuleMode::Fix => "fix",
+                CustomRuleMode::Decide => "decide",
+            };
+            let guards: Map<String, Value> = spec
+                .guards
+                .iter()
+                .map(|(variable, guard)| (variable.clone(), json!(guard.id())))
+                .collect();
+            json!({
+                "rule": rule.id().as_str(),
+                "state": state.value().id(),
+                "named_by": place_to_json(state.place()),
+                "defined_in": place_to_json(in_force.value_places(defined_by(rule.id())).place),
+                "others": others_to_json(&state, |state| json!(state.id())),
+                "mode": mode,
+                "summary": rule.summary(),
+                "match": spec.pattern.as_str(),
+                "replace": spec.replacement.as_ref().map(|text| text.as_str()),
+                "where": guards,
+                "because": spec.because,
+            })
+        })
+        .collect()
+}
+
+/// The value of `style:` that defines a rule: the shorthands make their rules' ids.
+fn defined_by(id: &s2_refactor::CustomRuleId) -> ValueName {
+    match id.as_str() {
+        name if name.starts_with("function-rename-") => ValueName::FunctionRenames,
+        name if name.starts_with("type-rename-") => ValueName::TypeRenames,
+        _ => ValueName::CustomRules,
+    }
 }
 
 fn place_to_json(place: Place) -> Value {
@@ -418,25 +527,4 @@ fn imports_to_json(imports: &ImportSettings) -> Value {
         entry.insert("entries".to_string(), Value::Object(named));
     }
     Value::Object(entry)
-}
-
-fn problems_of_rules_to_json(read: &RulesRead) -> Vec<Value> {
-    read.in_force
-        .problems()
-        .iter()
-        .map(|problem| {
-            let (file, line) = match problem.place {
-                Place::ProjectFile { file, line } => {
-                    (json!(file.as_str()), json!(line))
-                }
-                _ => (json!(read.settings_file), Value::Null),
-            };
-            json!({
-                "place": problem.place.kind().id(),
-                "file": file,
-                "line": line,
-                "message": problem.message,
-            })
-        })
-        .collect()
 }

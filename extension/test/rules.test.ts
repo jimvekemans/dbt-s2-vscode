@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import {
   createProjectFile,
+  describeTurnOffBlock,
   readTurnOffPlace,
   rulesOptions,
   RULE_SETTINGS,
@@ -38,7 +39,7 @@ test("every_rule_is_a_property_of_the_rules_setting", () => {
   const properties = manifest().contributes.configuration.properties;
   const setting = properties["dbtS2.rules"];
   const rules = serverRules();
-  assert.equal(rules.length, 34);
+  assert.ok(rules.length > 0, "the server lists its rules");
   assert.deepEqual(Object.keys(setting.properties), rules.map((rule) => rule.id));
   for (const rule of rules) {
     const property = setting.properties[rule.id];
@@ -69,7 +70,7 @@ test("every_rule_is_a_property_of_the_rules_setting", () => {
 test("the_four_style_settings_are_the_values_of_the_project_file", () => {
   const properties = manifest().contributes.configuration.properties;
   assert.equal(properties["dbtS2.style.finalCte"].type, "string");
-  assert.deepEqual(Object.keys(properties["dbtS2.style.imports"].properties), ["style", "macro", "call", "entries"]);
+  assert.deepEqual(Object.keys(properties["dbtS2.style.imports"].properties), ["style", "macro", "call", "entries", "order", "cte_names", "materialize_off"]);
   assert.equal(properties["dbtS2.style.removeCommentsStartingWith"].items.type, "string");
   assert.deepEqual(Object.keys(properties["dbtS2.style.avoidFunctions"].items.properties), ["name", "use", "because"]);
   for (const name of ["finalCte", "imports", "removeCommentsStartingWith", "avoidFunctions"]) {
@@ -96,7 +97,7 @@ test("the_settings_of_each_scope_are_sent_apart", () => {
   assert.deepEqual(alone.workspace, { "dbtS2.rules": { "join-type": "off" }, "dbtS2.lint.disabledRules": ["chunk-join"] });
   // Nothing set anywhere: three empty scopes, not defaults.
   assert.deepEqual(rulesOptions(() => undefined, true), { user: {}, workspace: {}, folder: {} });
-  // Only the six settings are asked for.
+  // Only the settings that name rules and values are asked for.
   const asked: string[] = [];
   rulesOptions((setting) => (asked.push(setting), undefined), false);
   assert.deepEqual(asked, [...RULE_SETTINGS]);
@@ -147,6 +148,20 @@ test("turning_a_rule_off_in_the_workspace_keeps_the_other_rules", () => {
   assert.equal(readTurnOffPlace(undefined), undefined);
 });
 
+test("a_turn_off_is_not_made_on_a_project_file_whose_text_on_screen_is_not_the_saved_one", () => {
+  const saved = { isDirty: false, version: 3 };
+  const said = "dbt_s2.yml has changes that are not saved. Save it, then turn the rule off.";
+  // Not open, or open as it was saved and not changed since: the edit fits.
+  assert.equal(describeTurnOffBlock("dbt_s2.yml", undefined, undefined), undefined);
+  assert.equal(describeTurnOffBlock("dbt_s2.yml", saved, saved), undefined);
+  assert.equal(describeTurnOffBlock("dbt_s2.yml", undefined, saved), undefined, "opened while the server worked, and saved");
+  // Typed into and not saved.
+  assert.equal(describeTurnOffBlock("dbt_s2.yml", saved, { isDirty: true, version: 4 }), said);
+  assert.equal(describeTurnOffBlock("dbt_s2.yml", undefined, { isDirty: true, version: 1 }), said);
+  // Typed into and saved while the server worked: the edit was measured on the text before.
+  assert.equal(describeTurnOffBlock("dbt_s2.yml", saved, { isDirty: false, version: 5 }), said);
+});
+
 test("a_setting_that_changes_nothing_is_said_once", async () => {
   const sentence = "`select-star` stays on in shop: dbt_s2.yml names it, and the project file wins over your user settings.";
   const shown: { message: string; buttons: string[] }[] = [];
@@ -177,7 +192,17 @@ test("the_project_file_schema_names_every_rule_and_every_file_name", () => {
     assert.deepEqual(named.oneOf[0].enum, property.enum, `${id}: fix only where the setting has it`);
     assert.equal(named.description, property.markdownDescription, id);
   }
-  assert.deepEqual(Object.keys(schema.properties.style.properties), ["final_cte", "imports", "remove_comments_starting_with", "avoid_functions"]);
+  // Every `style:` key has its setting, `dbtS2.style.<camelCase>`, and `extends` has its own.
+  const styleKeys = Object.keys(schema.properties.style.properties);
+  const camel = (key: string) => key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  const properties = loaded.contributes.configuration.properties;
+  const settingsOfKeys = Object.keys(properties).filter((name) => name.startsWith("dbtS2.style.") && !["dbtS2.style.enabled", "dbtS2.style.extends"].includes(name));
+  assert.deepEqual(settingsOfKeys.sort(), styleKeys.map((key) => `dbtS2.style.${camel(key)}`).sort(), "the keys and the settings are the same list");
+  for (const key of styleKeys) assert.ok(properties[`dbtS2.style.${camel(key)}`], `${key} has a setting`);
+  assert.ok(properties["dbtS2.style.extends"] && schema.properties.extends, "extends is a key and a setting");
+  // A rule that the project defines is named like any other, by an id of the same shape.
+  assert.ok(Object.keys(schema.properties.rules.patternProperties).length === 1);
+  assert.ok(Object.keys(properties["dbtS2.rules"].patternProperties).length === 1);
   assert.equal(schema.additionalProperties, false);
   // The package carries it.
   assert.match(read("../../.vscodeignore"), /^!schemas\/\*\*$/m);

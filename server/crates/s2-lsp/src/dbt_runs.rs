@@ -21,7 +21,9 @@ use crate::errors::DbtRunError;
 use crate::paths::{path_from_uri, uri_from_path};
 use crate::protocol::{
     DbtCommandKind, DbtCommandLine, DbtCommandParams, DbtMessageSeverity, DbtRunEnded,
-    DbtRunEndedParams, DbtRunRow, DbtRuns, command,
+    DbtRunEndedParams, DbtRunRow, DbtRuns, ModifiedCommandParams,
+    ModifiedCommandResult, ModifiedScope, ModifiedStateMode, ModifiedStepLine,
+    ModifiedVerb, command,
 };
 
 const SOURCE: &str = "dbt";
@@ -196,18 +198,10 @@ impl DbtRunState {
                 }
             },
         };
-        let settings = ProjectSettings {
-            target: self.target.clone(),
-            profiles_dir: self
-                .profiles_dir
-                .as_deref()
-                .map(|dir| s2_dbt::show_profiles_dir(&self.root, dir)),
-            vars: self.vars.clone(),
-        };
         let arguments = s2_dbt::compose_arguments(
             command,
             model.as_deref(),
-            &settings,
+            &self.read_settings(),
             &params.build_args,
         )
         .map_err(DbtRunError::Arguments)?;
@@ -234,9 +228,7 @@ impl DbtRunState {
                 });
             s2_dbt::write_build_project_question(&project, target.as_deref())
         });
-        let target_path = find_flag_value(&arguments, &["--target-path"])
-            .or_else(|| self.environment.target_path.clone())
-            .unwrap_or_else(|| DEFAULT_TARGET_PATH.to_string());
+        let target_path = self.find_target_path(&arguments);
         Ok(DbtCommandLine {
             command_line: s2_dbt::show_command_line("dbt", &arguments),
             title: match &model {
@@ -246,8 +238,78 @@ impl DbtRunState {
             arguments,
             model,
             project,
-            target_path: self.root.join(target_path).display().to_string(),
+            target_path,
             question,
+        })
+    }
+
+    fn read_settings(&self) -> ProjectSettings {
+        ProjectSettings {
+            target: self.target.clone(),
+            profiles_dir: self
+                .profiles_dir
+                .as_deref()
+                .map(|dir| s2_dbt::show_profiles_dir(&self.root, dir)),
+            vars: self.vars.clone(),
+        }
+    }
+
+    /// Where dbt writes `run_results.json` for these arguments: absolute.
+    fn find_target_path(&self, arguments: &[String]) -> String {
+        let target_path = find_flag_value(arguments, &["--target-path"])
+            .or_else(|| self.environment.target_path.clone())
+            .or_else(|| read_target_path_of(&self.root))
+            .unwrap_or_else(|| DEFAULT_TARGET_PATH.to_string());
+        self.root.join(target_path).display().to_string()
+    }
+
+    /// The runs of dbt for the modified nodes. A plan that reads state is refused when
+    /// the state folder holds no `manifest.json`.
+    pub fn compose_modified(
+        &self,
+        analysis: Option<&Analysis>,
+        params: ModifiedCommandParams,
+    ) -> Result<ModifiedCommandResult, DbtRunError> {
+        let steps = s2_dbt::plan_modified_steps(
+            convert_scope(params.scope),
+            convert_mode(params.mode),
+            convert_verb(params.verb),
+            &params.selection,
+            params.state_path.as_deref(),
+        )
+        .map_err(DbtRunError::Arguments)?;
+        if let Some(path) = params.state_path.as_deref().filter(|path| !path.is_empty())
+        {
+            let reads_state = params.scope == ModifiedScope::Chain
+                || params.mode != ModifiedStateMode::None;
+            if reads_state && !self.root.join(path).join("manifest.json").is_file() {
+                return Err(DbtRunError::NoState {
+                    path: path.to_string(),
+                });
+            }
+        }
+        let settings = self.read_settings();
+        let lines = steps
+            .iter()
+            .map(|step| {
+                let arguments = step.compose(&settings, &params.build_args);
+                ModifiedStepLine {
+                    command: convert_kind(step.command),
+                    title: step.command.title().to_string(),
+                    command_line: s2_dbt::show_command_line("dbt", &arguments),
+                    selection: step.write_selection(),
+                    target_path: self.find_target_path(&arguments),
+                    arguments,
+                }
+            })
+            .collect();
+        let project = analysis
+            .map(|analysis| analysis.project.snapshot.project_name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| name_folder(&self.root));
+        Ok(ModifiedCommandResult {
+            steps: lines,
+            project,
         })
     }
 
@@ -318,6 +380,7 @@ impl DbtRunState {
         let entry = RunEntry::new(
             command,
             params.model,
+            params.selection,
             s2_dbt::write_run_summary(&run),
             run.ended,
         );
@@ -367,6 +430,9 @@ impl DbtRunState {
     /// The lens of the file says `changed since`, and its problems go; `true` when
     /// anything changed.
     pub fn mark_saved(&mut self, uri: &str) -> bool {
+        if self.problems.is_empty() && self.outcomes.is_empty() {
+            return false;
+        }
         let uri = self.normalize_uri(uri);
         let had_problems = self.problems.iter().any(|kept| kept.uri == uri);
         self.problems.retain(|kept| kept.uri != uri);
@@ -412,11 +478,19 @@ impl DbtRunState {
             command::BUILD_MODEL,
             Some(vec![serde_json::Value::String(uri.to_string())]),
         );
-        let outcome = self.outcomes.get(&self.normalize_uri(uri)).map(|kept| {
-            let title = s2_dbt::write_lens(&kept.outcome, &kept.ended, kept.since);
-            lens(title, command::SHOW_RUNS, None)
-        });
+        let outcome = self
+            .outcome_text(uri)
+            .map(|title| lens(title, command::SHOW_RUNS, None));
         std::iter::once(build).chain(outcome).collect()
+    }
+
+    /// What the lens of the file says about the last run that included the model; the
+    /// rows of the Modified tab take their text from here too, so that they cannot
+    /// differ from the lens.
+    pub fn outcome_text(&self, uri: &str) -> Option<String> {
+        self.outcomes
+            .get(&self.normalize_uri(uri))
+            .map(|kept| s2_dbt::write_lens(&kept.outcome, &kept.ended, kept.since))
     }
 
     pub fn list_runs(&self) -> DbtRuns {
@@ -434,6 +508,18 @@ impl DbtRunState {
     }
 }
 
+/// The `target-path:` of `dbt_project.yml`, when it is a plain text on a line of its own at
+/// the top (a value that holds Jinja is read by dbt only).
+fn read_target_path_of(root: &Path) -> Option<String> {
+    let text = crate::paths::read_project_text(root, Path::new("dbt_project.yml"))?;
+    let line = text
+        .lines()
+        .find_map(|line| line.strip_prefix("target-path:"))?;
+    let value = line.split(" #").next().unwrap_or_default().trim();
+    let value = value.trim_matches(['"', '\'']);
+    (!value.is_empty() && !value.contains("{{")).then(|| value.to_string())
+}
+
 /// The model's name in the project; its file's when the project has not read a new file
 /// in a folder of models yet. A seed or snapshot goes by its own name.
 fn name_model_of(
@@ -449,7 +535,13 @@ fn name_model_of(
             .ok_or(DbtRunError::NotAModel)
     };
     let Some(analysis) = analysis else {
-        return stem();
+        // Still reading the project: only a file that can be a model has its stem for a name.
+        let is_sql = path.extension().is_some_and(|extension| extension == "sql");
+        return if is_sql {
+            stem()
+        } else {
+            Err(DbtRunError::NotAModel)
+        };
     };
     let node = analysis
         .node_of_any_file(&path)
@@ -515,6 +607,13 @@ fn convert_command(kind: DbtCommandKind) -> DbtCommand {
         DbtCommandKind::RunModel => DbtCommand::RunModel,
         DbtCommandKind::TestModel => DbtCommand::TestModel,
         DbtCommandKind::BuildProject => DbtCommand::BuildProject,
+        DbtCommandKind::ModifiedBuild => DbtCommand::ModifiedBuild,
+        DbtCommandKind::ModifiedRun => DbtCommand::ModifiedRun,
+        DbtCommandKind::ModifiedTest => DbtCommand::ModifiedTest,
+        DbtCommandKind::ModifiedSeed => DbtCommand::ModifiedSeed,
+        DbtCommandKind::ModifiedSnapshot => DbtCommand::ModifiedSnapshot,
+        DbtCommandKind::ModifiedCompile => DbtCommand::ModifiedCompile,
+        DbtCommandKind::ModifiedClone => DbtCommand::ModifiedClone,
     }
 }
 
@@ -527,6 +626,40 @@ fn convert_kind(command: DbtCommand) -> DbtCommandKind {
         DbtCommand::RunModel => DbtCommandKind::RunModel,
         DbtCommand::TestModel => DbtCommandKind::TestModel,
         DbtCommand::BuildProject => DbtCommandKind::BuildProject,
+        DbtCommand::ModifiedBuild => DbtCommandKind::ModifiedBuild,
+        DbtCommand::ModifiedRun => DbtCommandKind::ModifiedRun,
+        DbtCommand::ModifiedTest => DbtCommandKind::ModifiedTest,
+        DbtCommand::ModifiedSeed => DbtCommandKind::ModifiedSeed,
+        DbtCommand::ModifiedSnapshot => DbtCommandKind::ModifiedSnapshot,
+        DbtCommand::ModifiedCompile => DbtCommandKind::ModifiedCompile,
+        DbtCommand::ModifiedClone => DbtCommandKind::ModifiedClone,
+    }
+}
+
+fn convert_scope(scope: ModifiedScope) -> s2_dbt::ModifiedScope {
+    match scope {
+        ModifiedScope::All => s2_dbt::ModifiedScope::All,
+        ModifiedScope::One => s2_dbt::ModifiedScope::One,
+        ModifiedScope::Chain => s2_dbt::ModifiedScope::Chain,
+    }
+}
+
+fn convert_mode(mode: ModifiedStateMode) -> s2_dbt::StateMode {
+    match mode {
+        ModifiedStateMode::None => s2_dbt::StateMode::None,
+        ModifiedStateMode::Defer => s2_dbt::StateMode::Defer,
+        ModifiedStateMode::Clone => s2_dbt::StateMode::Clone,
+    }
+}
+
+fn convert_verb(verb: ModifiedVerb) -> s2_dbt::ModifiedVerb {
+    match verb {
+        ModifiedVerb::Build => s2_dbt::ModifiedVerb::Build,
+        ModifiedVerb::Run => s2_dbt::ModifiedVerb::Run,
+        ModifiedVerb::Test => s2_dbt::ModifiedVerb::Test,
+        ModifiedVerb::Seed => s2_dbt::ModifiedVerb::Seed,
+        ModifiedVerb::Snapshot => s2_dbt::ModifiedVerb::Snapshot,
+        ModifiedVerb::Compile => s2_dbt::ModifiedVerb::Compile,
     }
 }
 
@@ -583,6 +716,22 @@ mod tests {
     use super::*;
     use crate::protocol::InitializationOptions;
 
+    #[test]
+    fn while_the_project_is_read_only_a_sql_file_is_named_by_its_stem() {
+        let named = |uri: &str| name_model_of(None, uri);
+        assert_eq!(
+            named("file:///shop/models/orders.sql"),
+            Ok("orders".to_string())
+        );
+        for uri in [
+            "file:///shop/models/schema.yml",
+            "file:///shop/docs/readme.md",
+            "file:///shop/macros/Makefile",
+        ] {
+            assert_eq!(named(uri), Err(DbtRunError::NotAModel), "{uri}");
+        }
+    }
+
     fn running() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/edit/running")
     }
@@ -610,6 +759,7 @@ mod tests {
         DbtRunEndedParams {
             command,
             model: None,
+            selection: None,
             target_path: running().join(case).display().to_string(),
             started: "2026-12-06T11:00:00Z".to_string(),
             ended: "2026-12-06T13:02:00Z".to_string(),
@@ -656,6 +806,41 @@ mod tests {
         let text = format!("live_shop:\n  target: {target}\n  outputs: {{}}\n");
         std::fs::write(dir.join("profiles.yml"), text).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_target_path_of_the_project_file_is_where_run_results_are_read() {
+        let cache = make_cache("target-path");
+        let mut state = make_state(&cache);
+        state.root = cache.clone();
+        let find = |state: &DbtRunState, arguments: &[&str]| {
+            let arguments: Vec<String> = arguments
+                .iter()
+                .map(|argument| argument.to_string())
+                .collect();
+            state.find_target_path(&arguments)
+        };
+        let under = |name: &str| cache.join(name).display().to_string();
+        assert_eq!(find(&state, &[]), under("target"), "no project file");
+        std::fs::write(
+            cache.join("dbt_project.yml"),
+            "name: shop\ntarget-path: \"build\"  # where dbt writes\n",
+        )
+        .unwrap();
+        assert_eq!(find(&state, &[]), under("build"));
+        // The flag, then the variable, win over the file, as in dbt.
+        state.environment.target_path = Some("from_env".to_string());
+        assert_eq!(find(&state, &[]), under("from_env"));
+        assert_eq!(find(&state, &["--target-path", "flag"]), under("flag"));
+        // What only Jinja can say is left to dbt: the default stays.
+        state.environment.target_path = None;
+        std::fs::write(
+            cache.join("dbt_project.yml"),
+            "target-path: \"{{ env_var('X') }}\"\n",
+        )
+        .unwrap();
+        assert_eq!(find(&state, &[]), under("target"));
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

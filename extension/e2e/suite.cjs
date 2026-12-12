@@ -951,6 +951,8 @@ async function chooseFromStatusBar(name) {
 
 /** Chooses a target for the file in front by typing its name after Other target…; the screenshot of the box. */
 async function chooseTypedTarget(name) {
+  // The entry follows the editor in front a moment after it changes (step 30 switches files right before this).
+  await waitFor(targetLabel, 10000, "the SQL target in the status bar");
   check(await clickTargetLabel(), "could not click the SQL target");
   await targetPickerShown();
   await pickQuick("Other target");

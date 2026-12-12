@@ -13,10 +13,11 @@ dbt S2 is a Visual Studio Code extension and a Rust language server for dbt v2 p
 - `server/` — Rust workspace (edition 2024, Rust `1.96` pinned in `server/rust-toolchain.toml`):
   - `bins/dbt-s2/` — the CLI and LSP entrypoint (`dbt-s2`).
   - `crates/` — `kit-log` and the `s2-*` libraries (`s2-engine`, `s2-sql`, `s2-lineage`, `s2-refactor`, `s2-lint`, `s2-complete`, `s2-diagnose`, `s2-format`, `s2-cards`, `s2-warehouse`, `s2-adbc`, `s2-live`, `s2-lsp`, etc.).
-- `extension/` — VS Code extension (TypeScript client + esbuild webviews for Lineage, Query Plan, and Results) and unit/E2E harnesses (`test/`, `e2e/`, `dev/`).
+- `extension/` — VS Code extension (TypeScript client + esbuild webviews for Lineage, Query Plan, Results, and Modified), the pictures of the getting-started tour (`media/walkthrough/`), and unit/E2E harnesses (`test/`, `e2e/`, `dev/`).
 - `scripts/` — Docker build, SingleStore ADBC driver build, packaging, E2E, and release scripts.
 - `server/fixtures/` — synthetic dbt projects (`mini_vault`, `lint_vault`, `style_vault`, `live_shop`, etc.) and golden test files (`edit/goldens/`, `lint/goldens/`, `live/goldens/`).
 - `.github/` — the CI workflow (`workflows/ci.yml`), the release workflow, the issue forms and the pull request template.
+- `docs/` — the README's screenshots and command-line captures (`docs/images/`), the guide *Moving from dbt Power User*, and the release repository's README.
 - `DECISIONS.md` — architecture decisions, intentional exceptions to house style, and planned migrations.
 - `docs/releases-repo/README.md` — the README of `jimvekemans/dbt-s2`, the repository that holds the release assets.
 
@@ -111,6 +112,19 @@ Run these checks before opening a pull request:
 
    Other offline scenarios: `packages`, `download`, `editor`, `lint`, `language`, `typing`, `completion`, `reading`, `format`, `rename`, `style` (plus `corpus` when `E2E_CORPUS=/path/to/dbt-project` is set). Once VS Code has been cached by a prior run, pass `E2E_NETWORK=none` to run offline. Reports and screenshots are written to `${E2E_REPORT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/reports/e2e}/<scenario>/`. `E2E_VSIX=<file>` runs a package other than `extension/dbt-s2-linux-x64-<version>.vsix`.
 
+### Tests that keep the package, the manifest and the schema in step
+
+These fail when one side of a pair changes and the other does not.
+
+| Test | What it keeps true |
+|---|---|
+| `extension/test/manifest.test.ts` | Every webview that `esbuild.mjs` builds is let into the package by `.vscodeignore` (script and style), and every file a panel loads from `out/webview` is built; the tour is one walkthrough, `dbtS2.gettingStarted`, of five or six steps with their own ids, each a short title, one sentence of at most 16 words and one button, with no backtick or list; every step has one picture, `media/walkthrough/<step>.png`, that exists, is let in by `.vscodeignore`, is at most 300 KB and is 400 to 1040 pixels wide, with alt text, and the folder holds nothing else; every button is a contributed command (or an https link that its step's completion event names), every step has a completion event, no button reaches for a warehouse, and every other completion event names a view, a setting or a link; the tour's setting is on by default and for the user only; the e2e control channel answers only a request with its token. |
+| `extension/test/rules.test.ts` | `extension/schemas/dbt_s2.schema.json` and `package.json` say the same: every rule is in both, in the same order and with the same states, and every `style:` key has its `dbtS2.style.*` setting. |
+| `server/crates/s2-refactor/src/project_rules/tests/manifest.rs` | The rules of the server and `contributes.configuration` agree (the properties of `dbtS2.rules`, the states each rule may have, the `dbtS2.style.*` settings). |
+| `s2-lsp`'s `generated_typescript_is_up_to_date` | `extension/src/generated/` is what the protocol types produce. |
+
+Adding a rule, an option or a `style:` key therefore means: the Rust, `extension/package.json`, the schema, and `extension/src/rulesText.ts` when its text is needed, and the golden files that list it.
+
 ### Continuous integration
 
 A pull request to `master` runs four lanes of `.github/workflows/ci.yml`. Each is a set of commands you can run first:
@@ -169,7 +183,7 @@ A clean run says `2000 models, 2000 compiled, 2000 parsed, 2000 traced`, no untr
 
 ## Keeping generated files & goldens in sync
 
-- **LSP TypeScript protocol types (`extension/src/generated/`):** Regenerate whenever `server/crates/s2-lsp/src/protocol.rs` or related types change:
+- **LSP TypeScript protocol types (`extension/src/generated/`):** Regenerate whenever `server/crates/s2-lsp/src/protocol.rs` or related types change (the test `generated_typescript_is_up_to_date` in `s2-lsp` fails until you do; commit the files it writes, new ones included):
 
   ```sh
   (cd server && cargo run -p s2-lsp --example export_typescript)
@@ -182,9 +196,11 @@ A clean run says `2000 models, 2000 compiled, 2000 parsed, 2000 traced`, no untr
   python3 scripts/third-party-notices.py --check
   ```
 
-- **Golden files (`server/fixtures/{edit,lint,live}/goldens/*.md`):** Fenced blocks inside golden Markdown files are asserted verbatim by tests; inspect failing diffs carefully rather than editing goldens blindly.
+- **Golden files (`server/fixtures/{edit,lint,live}/goldens/*.md`):** Fenced blocks inside golden Markdown files are asserted verbatim by tests; there is no command that rewrites them. A failing test prints what it got next to what the golden holds: read the difference, and when the new text is the intended one, copy it into the fenced block by hand. A change to the id column or the wording of a rule moves `edit/goldens/rules.md`, `style.md` and `style-terminal.md` together.
 
-- **The README:** it is also the extension's page on the Marketplace, without its `## A tour` section. Links in it must be absolute (`https://github.com/jimvekemans/dbt-s2-vscode/...`): `scripts/package.sh` fails on a relative one.
+- **The README:** it is also the extension's page on the Marketplace, without its `## A tour` section. Links in it must be absolute (`https://github.com/jimvekemans/dbt-s2-vscode/...`): `scripts/package.sh` fails on a relative one. The only relative links are the images of `## A tour`, which is cut from the package, so a new screenshot goes into that section. `extension/README.md` is that page: `scripts/package.sh` writes it (`awk '/^## /{ skip = ($0 == "## A tour") } !skip' README.md > extension/README.md`, in the repository root) and git ignores it; do not edit it.
+
+- **Screenshots (`docs/images/`):** `tour-<what>.png`, 1440x900 (the size of the e2e window), VS Code's default dark theme, the window title `[Extension Development Host] style_vault` (a copy of `server/fixtures/style_vault`, with a git repository whose author is a made-up name where a shot needs one), under 300 KB, and nothing of yours in them: no path of your home, no name, no other project. `.claude/skills/run-dbt-s2-vscode/drive.sh` makes them (`start`, `open`, `command`, `shot <name>`, see its `SKILL.md`). The text captures are `cli-<what>.txt`, the terminal output of the command; the README shows the instructive part as a `text` block. A picture is as wide as the README (the `## A tour` section) shows it, so keep the shot to what the sentence above it names. The pictures of the getting-started tour are not crops of these: a step's picture is `extension/media/walkthrough/<step>.png`, one thing happening, taken with `window.zoomLevel` 2 in the fixture's settings and cropped to 400 to 760 pixels wide, so that its text is shown about as large as the tour's own when the pane is 450 pixels wide; there are no Markdown pages, and a step that needs a warehouse has no step.
 
 ## Code style & architecture
 

@@ -1,24 +1,25 @@
-// The Lineage and Results views of the panel, each offered by a context key of its own.
+// The Lineage, Results and Modified views of the panel, each offered by a context key of its own.
 
-export type PanelView = "lineage" | "results";
+export type PanelView = "lineage" | "results" | "modified";
 
 /** The context key each view's `when` waits for (package.json). */
 export const PANEL_VIEW_KEYS: Record<PanelView, string> = {
   lineage: "dbtS2.lineageView",
   results: "dbtS2.resultsView",
+  modified: "dbtS2.modifiedView",
 };
 
-const OTHER: Record<PanelView, PanelView> = { lineage: "results", results: "lineage" };
+const VIEWS = Object.keys(PANEL_VIEW_KEYS) as PanelView[];
 
 type SetContext = (key: string, value: boolean) => PromiseLike<unknown>;
 
 /**
- * Offers the two panel views while a project is open.
+ * Offers the panel views while a project is open.
  *
  * VS Code saves which tabs the panel has only once the panel has been on screen. A view offered
  * before that can lose its tab again when VS Code rebuilds the tabs from what it saved, and the
- * tab comes back only when the view is offered anew. So the first of the two views to open
- * offers the other one again: the panel is on screen by then, and the tab is saved.
+ * tab comes back only when the view is offered anew. So the first view to open offers the others
+ * again: the panel is on screen by then, and the tabs are saved.
  */
 export class PanelTabs {
   private offered = false;
@@ -27,7 +28,7 @@ export class PanelTabs {
 
   constructor(private readonly setContext: SetContext) {}
 
-  /** Offers both views, or neither. */
+  /** Offers every view, or none. */
   offer(offered: boolean): Promise<unknown> {
     return this.after(async () => {
       if (offered === this.offered) return;
@@ -36,14 +37,15 @@ export class PanelTabs {
     });
   }
 
-  /** A view got its webview. The other one is offered again, unless it is open: that would close it. */
+  /** A view got its webview. The others are offered again, unless one is open: that would close it. */
   viewOpened(view: PanelView): Promise<unknown> {
     this.open.add(view);
-    const other = OTHER[view];
     return this.after(async () => {
-      if (!this.offered || this.open.has(other)) return;
-      await this.setContext(PANEL_VIEW_KEYS[other], false);
-      await this.setContext(PANEL_VIEW_KEYS[other], true);
+      if (!this.offered) return;
+      for (const other of VIEWS.filter((candidate) => candidate !== view && !this.open.has(candidate))) {
+        await this.setContext(PANEL_VIEW_KEYS[other], false);
+        await this.setContext(PANEL_VIEW_KEYS[other], true);
+      }
     });
   }
 

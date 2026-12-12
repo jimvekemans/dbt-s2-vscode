@@ -7,7 +7,7 @@ use lsp_types::{
 use s2_catalog::ConversionLevel;
 use s2_refactor::{
     Connectivity, ProjectFileProblem, RulesInForce, ShownAs, StyleFinding,
-    StyleOptions, StyleRule,
+    StyleOptions, StyleRuleRef,
 };
 use s2_sql::SqlText;
 
@@ -126,12 +126,12 @@ pub fn prepare_style_lens(changes: usize, uri: &str) -> Option<CodeLens> {
 }
 
 /// The style rule a diagnostic of the style rules is about.
-pub fn find_style_rule(diagnostic: &Diagnostic) -> Option<StyleRule> {
+pub fn find_style_rule(diagnostic: &Diagnostic) -> Option<StyleRuleRef> {
     if diagnostic.source.as_deref() != Some(SOURCE) {
         return None;
     }
     match diagnostic.code.as_ref()? {
-        NumberOrString::String(code) => StyleRule::parse(code),
+        NumberOrString::String(code) => StyleRuleRef::parse(code),
         NumberOrString::Number(_) => None,
     }
 }

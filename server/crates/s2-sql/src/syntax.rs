@@ -800,6 +800,25 @@ fn describe_routine_break(
     describe_missing_end_delimiter(text, statement, tokens, stop_offset)
 }
 
+/// Whether the word at `at` stands where a statement can start: after a `;`, a `:` (a
+/// label), or the word that opens a body (`BEGIN`, `THEN`, `ELSE`, `LOOP`, `DO`). An `IF`
+/// anywhere else is the function `IF(a, b, c)`, or the `IF` of `END IF`.
+fn starts_a_statement(tokens: &[LocatedToken], at: usize) -> bool {
+    let Some(before) = at.checked_sub(1).and_then(|previous| tokens.get(previous))
+    else {
+        return true;
+    };
+    match &before.token {
+        Token::SemiColon | Token::Colon => true,
+        Token::Word(word) if word.quote_style.is_none() => {
+            ["BEGIN", "THEN", "ELSE", "LOOP", "DO"]
+                .iter()
+                .any(|opener| word.value.eq_ignore_ascii_case(opener))
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Block {
     Begin,
@@ -826,7 +845,7 @@ fn find_open_block(tokens: &[LocatedToken]) -> Option<(Block, TextSpan)> {
             Some("LOOP") if at == 0 || word_at(at - 1).as_deref() != Some("END") => {
                 open.push((Block::Loop, span));
             }
-            Some("IF") if at == 0 || word_at(at - 1).as_deref() != Some("END") => {
+            Some("IF") if starts_a_statement(tokens, at) => {
                 let negated =
                     matches!(word_at(at + 1).as_deref(), Some("EXISTS" | "NOT"));
                 let has_then = tokens[at + 1..]

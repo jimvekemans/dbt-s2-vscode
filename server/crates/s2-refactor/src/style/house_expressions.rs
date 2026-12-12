@@ -6,8 +6,9 @@
 use s2_sql::sqlparser::ast::helpers::attached_token::AttachedToken;
 use s2_sql::sqlparser::ast::{
     BinaryOperator, CaseWhen, CastKind, DataType, Expr, Function, FunctionArg,
-    FunctionArgExpr, FunctionArguments, Ident, Join, JoinConstraint, JoinOperator,
-    ObjectNamePart, Select, TableFactor,
+    FunctionArgExpr, FunctionArgumentClause, FunctionArguments, Ident, Join,
+    JoinConstraint, JoinOperator, NamedWindowExpr, ObjectNamePart, OrderBy,
+    OrderByExpr, OrderByKind, OrderBySort, Select, TableFactor, Value, WindowType,
 };
 use s2_sql::sqlparser::dialect::SingleStoreDialect;
 use s2_sql::sqlparser::parser::Parser;
@@ -39,11 +40,16 @@ pub(crate) fn has_a_house_form(rule: StyleRule) -> bool {
             | StyleRule::CastFunction
             | StyleRule::CommaJoin
             | StyleRule::JoinUsing
+            | StyleRule::IsNullOperator
     )
 }
 
 pub(super) fn put_expression_in_form(rule: StyleRule, expr: &mut Expr) {
     match rule {
+        StyleRule::RedundantElseNull => put_else_null_in_form(expr),
+        StyleRule::OrderDirection => put_function_order_in_form(expr),
+        StyleRule::CountStar => put_count_in_form(expr),
+        StyleRule::IsNullOperator => put_null_comparison_in_form(expr),
         StyleRule::CaseOverIf => put_if_in_form(expr),
         StyleRule::CaseOverDecode => put_decode_in_form(expr),
         StyleRule::LengthBytes => put_length_in_form(expr),
@@ -55,10 +61,119 @@ pub(super) fn put_expression_in_form(rule: StyleRule, expr: &mut Expr) {
 
 pub(super) fn put_select_in_form(rule: StyleRule, select: &mut Select) {
     match rule {
+        StyleRule::OrderDirection => {
+            put_order_in_form(&mut select.sort_by);
+            for window in &mut select.named_window {
+                if let NamedWindowExpr::WindowSpec(spec) = &mut window.1 {
+                    put_order_in_form(&mut spec.order_by);
+                }
+            }
+        }
         StyleRule::CommaJoin => put_comma_join_in_form(select),
         StyleRule::JoinUsing => put_using_in_form(select),
         _ => {}
     }
+}
+
+/// `else null` of a `case` is no `else`: the two spellings of one `case`.
+fn put_else_null_in_form(expr: &mut Expr) {
+    let Expr::Case { else_result, .. } = expr else {
+        return;
+    };
+    let is_null = matches!(
+        else_result.as_deref(),
+        Some(Expr::Value(value)) if matches!(value.value, Value::Null)
+    );
+    if is_null {
+        *else_result = None;
+    }
+}
+
+/// `asc` is the direction an order has without it.
+pub(super) fn put_order_in_form(items: &mut [OrderByExpr]) {
+    for item in items {
+        if item.options.sort == Some(OrderBySort::Asc) {
+            item.options.sort = None;
+        }
+    }
+}
+
+/// The `order by` of a query, in the same form.
+pub(super) fn put_query_order_in_form(order_by: &mut Option<OrderBy>) {
+    if let Some(OrderBy {
+        kind: OrderByKind::Expressions(items),
+        ..
+    }) = order_by
+    {
+        put_order_in_form(items);
+    }
+}
+
+/// The orders a call holds: its window, its `within group`, and the one in its
+/// arguments (`group_concat(x order by y)`).
+fn put_function_order_in_form(expr: &mut Expr) {
+    let Expr::Function(function) = expr else {
+        return;
+    };
+    put_order_in_form(&mut function.within_group);
+    if let Some(WindowType::WindowSpec(spec)) = &mut function.over {
+        put_order_in_form(&mut spec.order_by);
+    }
+    if let FunctionArguments::List(list) = &mut function.args {
+        for clause in &mut list.clauses {
+            if let FunctionArgumentClause::OrderBy(items) = clause {
+                put_order_in_form(items);
+            }
+        }
+    }
+}
+
+/// `count(1)` is `count(*)`: a row counted either way.
+fn put_count_in_form(expr: &mut Expr) {
+    let Expr::Function(function) = expr else {
+        return;
+    };
+    if plain_name(&function.name).as_deref() != Some("count") {
+        return;
+    }
+    let FunctionArguments::List(list) = &mut function.args else {
+        return;
+    };
+    if list.duplicate_treatment.is_some() || list.args.len() != 1 {
+        return;
+    }
+    let is_one = matches!(
+        &list.args[0],
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(value)) if value.to_string() == "1"
+    );
+    if is_one {
+        list.args[0] = FunctionArg::Unnamed(FunctionArgExpr::Wildcard);
+    }
+}
+
+/// `x = null` as `x is null`, and `x != null` as `x is not null`, the fix of
+/// `is-null-operator`.
+fn put_null_comparison_in_form(expr: &mut Expr) {
+    let Expr::BinaryOp { left, op, right } = expr else {
+        return;
+    };
+    let compares_to_null = matches!(
+        right.as_ref(),
+        Expr::Value(value) if matches!(value.value, Value::Null)
+    );
+    let is_null = match (compares_to_null, &*op) {
+        (true, BinaryOperator::Eq) => true,
+        (true, BinaryOperator::NotEq) => false,
+        _ => return,
+    };
+    let operand = Box::new(std::mem::replace(
+        left.as_mut(),
+        Expr::Wildcard(AttachedToken::empty()),
+    ));
+    *expr = match is_null {
+        true => Expr::IsNull(operand),
+        false => Expr::IsNotNull(operand),
+    };
 }
 
 /// The arguments of a call that has nothing but arguments.

@@ -526,6 +526,10 @@ impl Sides<'_> {
     }
 
     fn map_base(&self, column: &BaseColumn) -> BaseColumn {
+        // A check that renames nothing (the style rules) maps nothing.
+        if self.check.renames.is_empty() {
+            return column.clone();
+        }
         let renamed = self
             .check
             .world
@@ -775,6 +779,10 @@ impl Sides<'_> {
 
     /// A place that is or holds a name left to change by hand.
     fn excused_old_at(&self, at: s2_sql::sqlparser::tokenizer::Span) -> bool {
+        // Nothing is excused where no place was left to change by hand.
+        if self.old_allowed.is_empty() {
+            return false;
+        }
         s2_sql::locate_span(&self.old.compiled, at).is_some_and(|span| {
             self.old_excused(span)
                 || self.old.symbols.iter().any(|symbol| {
@@ -784,6 +792,9 @@ impl Sides<'_> {
     }
 
     fn excused_new_at(&self, at: s2_sql::sqlparser::tokenizer::Span) -> bool {
+        if self.new_allowed.is_empty() {
+            return false;
+        }
         s2_sql::locate_span(&self.new.compiled, at).is_some_and(|span| {
             self.new_excused(span)
                 || self.new.symbols.iter().any(|symbol| {

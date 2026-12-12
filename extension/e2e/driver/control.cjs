@@ -1,12 +1,14 @@
 // One step at a time into a running e2e VS Code: a local HTTP channel in the extension host.
 // Started by extension.cjs when E2E_CONTROL_PORT is set; spoken to by ctl.cjs, one request per step.
 
+const crypto = require("node:crypto");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const vscode = require("vscode");
 const cdp = require("../cdp.cjs");
+const { MAX_BODY_BYTES, refusal } = require("./guard.cjs");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const root = () => vscode.workspace.workspaceFolders[0].uri.fsPath;
@@ -196,12 +198,29 @@ const STEPS = {
 
 function start() {
   const log = path.join(process.env.E2E_OUT, "control.log");
+  const port = Number(process.env.E2E_CONTROL_PORT);
+  // Only the one who can read this file may run steps: ctl.cjs reads it from the same E2E_OUT.
+  const token = crypto.randomBytes(24).toString("hex");
+  fs.writeFileSync(path.join(process.env.E2E_OUT, "control-token"), token, { mode: 0o600 });
   let queue = Promise.resolve();
   http
     .createServer((request, response) => {
+      const refused = refusal(request.headers, token, port);
+      if (refused) {
+        response.writeHead(403, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, text: refused }));
+        request.resume();
+        return;
+      }
       let body = "";
-      request.on("data", (chunk) => (body += chunk));
+      request.on("data", (chunk) => {
+        if (response.headersSent) return;
+        body += chunk;
+        if (body.length > MAX_BODY_BYTES) {
+          if (!response.headersSent) response.writeHead(413).end(() => request.destroy());
+        }
+      });
       request.on("end", () => {
+        if (response.writableEnded) return;
         queue = queue.then(async () => {
           let reply;
           try {
@@ -216,7 +235,7 @@ function start() {
         });
       });
     })
-    .listen(Number(process.env.E2E_CONTROL_PORT), "127.0.0.1");
+    .listen(port, "127.0.0.1");
 }
 
 module.exports = { start };

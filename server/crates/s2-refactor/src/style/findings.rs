@@ -9,15 +9,16 @@ use s2_project::ProjectNode;
 use s2_sql::TextSpan;
 
 use super::file_style::FileStyle;
-use super::finder::{Reading, Text, find_places_of};
+use super::finder::{Reading, Text, find_custom_places, find_places_of};
 use super::pipeline::StyleOptions;
+use super::pipeline::separate_places;
 use super::place::{Finding, Place};
-use super::{RuleKind, StyleRule};
+use super::{RuleKind, StyleRule, StyleRuleRef};
 use crate::view::ModelView;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyleFinding {
-    pub rule: StyleRule,
+    pub rule: StyleRuleRef,
     /// 1-based, in the file as it is on screen.
     pub line: u64,
     pub span: TextSpan,
@@ -46,16 +47,29 @@ pub struct StyleFindings {
     pub changes: usize,
 }
 
-/// The findings of every rule for the model, in the order of the file. `project` gives
-/// the offline types of the columns the model reads.
-pub fn find_style_findings(
-    node: &ProjectNode,
-    lineage: &NodeLineage,
-    catalog: &dyn SchemaLookup,
-    project: &ProjectLineage,
-    template: &str,
-    options: &StyleOptions,
-) -> StyleFindings {
+/// What the findings of a model are made from.
+#[derive(Clone, Copy)]
+pub struct StyleFindingsRequest<'a> {
+    pub node: &'a ProjectNode,
+    pub lineage: &'a NodeLineage,
+    pub catalog: &'a dyn SchemaLookup,
+    /// Gives the offline types of the columns the model reads.
+    pub project: &'a ProjectLineage,
+    /// The model's text as it is on screen.
+    pub template: &'a str,
+    pub options: StyleOptions<'a>,
+}
+
+/// The findings of every rule for the model, in the order of the file.
+pub fn find_style_findings(request: &StyleFindingsRequest) -> StyleFindings {
+    let StyleFindingsRequest {
+        node,
+        lineage,
+        catalog,
+        project,
+        template,
+        options,
+    } = *request;
     let view = ModelView::from_parts(node, lineage, template);
     let view = view.as_ref();
     let text = Text {
@@ -68,7 +82,7 @@ pub fn find_style_findings(
     };
     let reading = Reading {
         settings: options.settings(),
-        words: FileStyle::detect(template).words,
+        words: FileStyle::resolve(template, options.settings()).words,
         conversion_level: options.conversion_level,
     };
     let allowed = &node.config.allowed_rules;
@@ -104,9 +118,31 @@ pub fn find_style_findings(
             found.findings.extend(describe_finding(place, shown_as));
         }
     }
+    for rule in options.rules.custom_rules() {
+        if !options.is_custom_wanted(rule, allowed) {
+            continue;
+        }
+        let made = options.makes_custom(rule);
+        let places = find_custom_places(rule, &text, &reading);
+        if made {
+            let rewritten = places
+                .iter()
+                .filter(|place| place.is_rewritten() && place.needs_engine.is_none())
+                .cloned()
+                .collect();
+            found.changes += separate_places(rewritten).len();
+        }
+        for place in places {
+            let shown_as = match made && !place.fixes.is_empty() {
+                true => ShownAs::Hint,
+                false => ShownAs::Information,
+            };
+            found.findings.extend(describe_finding(place, shown_as));
+        }
+    }
     found
         .findings
-        .sort_by_key(|finding| (finding.span.start, finding.rule));
+        .sort_by_key(|finding| (finding.span.start, finding.rule.clone()));
     found
 }
 

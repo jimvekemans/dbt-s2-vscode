@@ -226,22 +226,30 @@ impl Sql {
 
 /// A parsed expression, when the whole text is one.
 pub(crate) fn parse_expression(text: &str) -> Option<Expr> {
+    try_parse_expression(text).ok()
+}
+
+/// A parsed expression, or what the parser says when the whole text is not one.
+pub(crate) fn try_parse_expression(text: &str) -> Result<Expr, String> {
     let dialect = SingleStoreDialect {};
     let tokens = Tokenizer::new(&dialect, text)
         .tokenize_with_location()
-        .ok()?;
+        .map_err(|error| error.to_string())?;
     // As `parse_statements` does: a chain of more operators makes a tree that is as
     // deep, and the walks of the tree recurse as deep.
     if find_overlong_chain(tokens.iter().map(|token| &token.token), Reading::Sql)
         .is_some()
     {
-        return None;
+        return Err("it chains more operators than dbt S2 reads".to_string());
     }
     let mut parser = Parser::new(&dialect)
         .with_recursion_limit(RECURSION_LIMIT)
         .with_tokens_with_locations(tokens);
-    let expression = parser.parse_expr().ok()?;
-    (parser.peek_token().token == Token::EOF).then_some(expression)
+    let expression = parser.parse_expr().map_err(|error| error.to_string())?;
+    match parser.peek_token().token == Token::EOF {
+        true => Ok(expression),
+        false => Err("it is more than one expression".to_string()),
+    }
 }
 
 /// The compiled SQL of one render, read both ways.

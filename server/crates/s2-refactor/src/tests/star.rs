@@ -618,3 +618,51 @@ fn a_union_of_two_models_that_name_a_column_alike_follows_the_rename_of_one() {
     ));
     check_same_after(&vault, &changes).unwrap();
 }
+
+/// `with c0 as (select <column> from <model>), c1 as (select * from c0), ... select * from c<n>`.
+fn chain_of_stars(column: &str, model: &str, links: usize) -> String {
+    let mut text =
+        format!("with c0 as (select {column} from {{{{ ref('{model}') }}}}),\n");
+    for link in 1..=links {
+        text.push_str(&format!("c{link} as (select * from c{}),\n", link - 1));
+    }
+    text.push_str(&format!(
+        "final as (select * from c{links})\nselect * from final\n"
+    ));
+    text
+}
+
+#[test]
+fn a_rename_through_a_long_chain_of_stars_ends_at_once() {
+    // Each link used to walk the chain below it twice: 2^n steps for n links, minutes
+    // for the 28 here.
+    let vault = Vault::rename_vault().with_files(&[(
+        "models/star/chain.sql",
+        &chain_of_stars("hub_customer_hkey", "hub_customer", 28),
+    )]);
+    let changes = hand_over(rename_column(
+        &vault,
+        "hub_customer",
+        "hub_customer_hkey",
+        "customer_hkey",
+    ));
+    check_same_after(&vault, &changes).unwrap();
+    let after = apply_change(&vault, &changes);
+    assert!(
+        after
+            .text("models/star/chain.sql")
+            .contains("select customer_hkey from"),
+        "{}",
+        after.text("models/star/chain.sql")
+    );
+}
+
+#[test]
+fn a_rename_through_thousands_of_stars_in_a_row_is_refused_or_made_and_never_overflows()
+{
+    let vault = Vault::rename_vault().with_files(&[(
+        "models/star/deep.sql",
+        &chain_of_stars("hub_customer_hkey", "hub_customer", 2400),
+    )]);
+    let _ = rename_column(&vault, "hub_customer", "hub_customer_hkey", "customer_hkey");
+}

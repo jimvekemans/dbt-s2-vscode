@@ -1,6 +1,7 @@
 **
 !package.json
 !media/**
+!media/walkthrough/**
 !language/**
 !syntaxes/**
 !snippets/**
@@ -12,6 +13,8 @@
 !out/webview/results.css
 !out/webview/plan.js
 !out/webview/plan.css
+!out/webview/modified.js
+!out/webview/modified.css
 !server/lib/dbt/libadbc_driver_singlestore.so
 !server/lib/dbt/LICENSES.txt
 !server/bin/dbt-s2

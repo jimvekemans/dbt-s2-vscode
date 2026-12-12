@@ -17,32 +17,35 @@ function recorded(delayMs = 0) {
   return { calls, tabs };
 }
 
-test("both views are offered together, and only when that changes", async () => {
+test("the views are offered together, and only when that changes", async () => {
   const { calls, tabs } = recorded();
   await tabs.offer(true);
   await tabs.offer(true);
-  assert.deepEqual(calls, ["dbtS2.lineageView=true", "dbtS2.resultsView=true"]);
+  assert.deepEqual(calls, ["dbtS2.lineageView=true", "dbtS2.resultsView=true", "dbtS2.modifiedView=true"]);
   await tabs.offer(false);
-  assert.deepEqual(calls.slice(2), ["dbtS2.lineageView=false", "dbtS2.resultsView=false"]);
+  assert.deepEqual(calls.slice(3), ["dbtS2.lineageView=false", "dbtS2.resultsView=false", "dbtS2.modifiedView=false"]);
 });
 
-test("the first view to open offers the other one again; a view that is open is never taken away", async () => {
+test("the first view to open offers the others again; a view that is open is never taken away", async () => {
   const { calls, tabs } = recorded();
   await tabs.offer(true);
   calls.length = 0;
   await tabs.viewOpened("results");
-  assert.deepEqual(calls, ["dbtS2.lineageView=false", "dbtS2.lineageView=true"]);
+  assert.deepEqual(calls, ["dbtS2.lineageView=false", "dbtS2.lineageView=true", "dbtS2.modifiedView=false", "dbtS2.modifiedView=true"]);
   calls.length = 0;
   await tabs.viewOpened("lineage");
-  assert.deepEqual(calls, [], "Results is open: offering it again would close it");
+  assert.deepEqual(calls, ["dbtS2.modifiedView=false", "dbtS2.modifiedView=true"], "Results is open: offering it again would close it");
+  calls.length = 0;
+  await tabs.viewOpened("modified");
+  assert.deepEqual(calls, [], "the other two are open");
 });
 
-test("Lineage opening first offers Results again", async () => {
+test("Lineage opening first offers Results and Modified again", async () => {
   const { calls, tabs } = recorded();
   await tabs.offer(true);
   calls.length = 0;
   await tabs.viewOpened("lineage");
-  assert.deepEqual(calls, ["dbtS2.resultsView=false", "dbtS2.resultsView=true"]);
+  assert.deepEqual(calls, ["dbtS2.resultsView=false", "dbtS2.resultsView=true", "dbtS2.modifiedView=false", "dbtS2.modifiedView=true"]);
 });
 
 test("a view that closed counts as not open", async () => {
@@ -50,11 +53,13 @@ test("a view that closed counts as not open", async () => {
   await tabs.offer(true);
   await tabs.viewOpened("results");
   await tabs.viewOpened("lineage");
+  await tabs.viewOpened("modified");
   tabs.viewClosed("lineage");
   tabs.viewClosed("results");
+  tabs.viewClosed("modified");
   calls.length = 0;
-  await tabs.viewOpened("results");
-  assert.deepEqual(calls, ["dbtS2.lineageView=false", "dbtS2.lineageView=true"]);
+  await tabs.viewOpened("modified");
+  assert.deepEqual(calls, ["dbtS2.lineageView=false", "dbtS2.lineageView=true", "dbtS2.resultsView=false", "dbtS2.resultsView=true"]);
 });
 
 test("the last project going wins over a view that just opened", async () => {
@@ -63,7 +68,7 @@ test("the last project going wins over a view that just opened", async () => {
   const opened = tabs.viewOpened("results");
   const gone = tabs.offer(false);
   await Promise.all([opened, gone]);
-  assert.deepEqual(calls.slice(-3), ["dbtS2.lineageView=true", "dbtS2.lineageView=false", "dbtS2.resultsView=false"]);
+  assert.deepEqual(calls.slice(-4), ["dbtS2.modifiedView=true", "dbtS2.lineageView=false", "dbtS2.resultsView=false", "dbtS2.modifiedView=false"]);
   calls.length = 0;
   await tabs.viewOpened("lineage");
   assert.deepEqual(calls, [], "nothing is offered without a project");
@@ -74,12 +79,21 @@ test("settled waits until VS Code has been told everything asked so far", async 
   void tabs.offer(true);
   void tabs.viewOpened("results");
   await tabs.settled();
-  assert.deepEqual(calls, ["dbtS2.lineageView=true", "dbtS2.resultsView=true", "dbtS2.lineageView=false", "dbtS2.lineageView=true"]);
+  assert.deepEqual(calls, [
+    "dbtS2.lineageView=true",
+    "dbtS2.resultsView=true",
+    "dbtS2.modifiedView=true",
+    "dbtS2.lineageView=false",
+    "dbtS2.lineageView=true",
+    "dbtS2.modifiedView=false",
+    "dbtS2.modifiedView=true",
+  ]);
 });
 
-test("the keys are the ones the two views of package.json wait for", () => {
+test("the keys are the ones the views of package.json wait for", () => {
   const manifest = JSON.parse(fs.readFileSync(PACKAGE_JSON, "utf8")) as { contributes: { views: Record<string, { id: string; when?: string }[]> } };
   const whens = new Map(Object.values(manifest.contributes.views).flat().map((view) => [view.id, view.when]));
   assert.equal(whens.get("dbtS2.lineage"), PANEL_VIEW_KEYS.lineage);
   assert.equal(whens.get("dbtS2.results"), PANEL_VIEW_KEYS.results);
+  assert.equal(whens.get("dbtS2.modified"), PANEL_VIEW_KEYS.modified);
 });

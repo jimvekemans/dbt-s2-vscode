@@ -5,6 +5,7 @@ dbt S2 is a Visual Studio Code extension for dbt v2 projects on SingleStore.
 - Column-level lineage inside the editor: jump from a column to where it comes from, list where it is used, and see what a change would reach.
 - It works offline. A language server written in Rust compiles the project and parses every model with a SingleStore SQL parser, so errors appear while you type.
 - Completion, cards under the mouse, and lints for what a build only tells you later, such as key settings SingleStore refuses.
+- *Refactor File* writes a model in your project's house style, every change proven before it is offered, with rules of your own written as SQL patterns, no code; a *Modified* tab lists what changed since a checkpoint and runs it.
 - An opt-in, read-only live mode reads the warehouse's real columns, previews rows, and asks SingleStore whether it accepts a model's SQL.
 - Linux on x86-64 (glibc 2.34 or newer), also in dev containers, WSL and Remote-SSH.
 
@@ -33,7 +34,7 @@ Release `v<version>` holds four files:
 | `driver-LICENSES-linux-x64.txt.gz` | the licence texts of everything built into that driver, and the text of that change |
 | `SHA256SUMS.txt` | the sha256 of the three files above |
 
-The extension does not trust this page for the checksums. The version of the extension you installed carries, in `binaries.json`, the file names, the sha256 of each download and of the file it unpacks to, and its size. The extension checks the download against it, unpacks to a temporary file, checks the result, and only then puts it in place; a file that does not match is discarded.
+The extension does not trust this page for the checksums. The version of the extension you installed carries, in `binaries.json`, the file names, the sha256 of each download and of the file it unpacks to, and its size. The extension checks the download against it, unpacks to a temporary file, checks the result, and only then puts it in place; a file that does not match is discarded. A download is never handed on from https to plain http, and a stream that runs past twice the length of the file is refused.
 
 To check a release by hand:
 

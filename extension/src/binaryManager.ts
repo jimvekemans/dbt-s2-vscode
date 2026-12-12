@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import * as zlib from "node:zlib";
+import { DRIVER_FILE } from "./serverPath";
 
 /** The driver comes with its licence texts. */
 export type Part = "server" | "driver";
@@ -67,7 +68,6 @@ const MAX_REDIRECTS = 5;
 const IDLE_TIMEOUT_MS = 30_000;
 const STALE_TEMP_MS = 24 * 60 * 60 * 1000;
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const DRIVER_FILE = "libadbc_driver_singlestore.so";
 
 const manifestProblem = (why: string): never => {
   throw new DownloadError("manifest", `binaries.json: ${why}`);
@@ -139,6 +139,16 @@ export function isAllowedUrl(url: URL): boolean {
   return url.protocol === "https:" || (url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname));
 }
 
+/** A redirect may go to any allowed address except from https to a plain http one: an https mirror cannot send the request to a local port. */
+export function isAllowedRedirect(from: URL, to: URL): boolean {
+  return isAllowedUrl(to) && !(from.protocol === "https:" && to.protocol !== "https:");
+}
+
+/** The gzip of a file is no longer than its length twice, with some room for the header: what follows is not part of the file. */
+export function maxGzipBytes(size: number): number {
+  return size * 2 + 64 * 1024;
+}
+
 const DISK_CALLS = new Set(["open", "write", "mkdir", "rename", "chmod", "close", "fsync", "unlink", "rmdir"]);
 
 function errorCode(error: unknown): string | undefined {
@@ -181,6 +191,10 @@ function open(url: URL, signal: AbortSignal, file: string, idleMs: number, redir
           next = new URL(location, url);
         } catch {
           reject(new DownloadError("refused", `a redirect to ${location} is not an address`, { file, host: url.host }));
+          return;
+        }
+        if (!isAllowedRedirect(url, next)) {
+          reject(new DownloadError("refused", `a redirect to ${next.protocol}//${next.host} is not allowed: downloads need https`, { file, host: next.host }));
           return;
         }
         open(next, signal, file, idleMs, redirects + 1).then(resolve, reject);
@@ -338,6 +352,10 @@ export class BinaryManager {
         transform: (chunk: Buffer, _encoding, done) => {
           gzHash.update(chunk);
           received += chunk.length;
+          if (received > maxGzipBytes(asset.size)) {
+            done(new DownloadError("size", `${asset.file} is longer than the ${asset.size} bytes it should be`, { file: asset.file, host }));
+            return;
+          }
           if (report) this.options.onProgress?.({ part: report, received, total });
           done(null, chunk);
         },

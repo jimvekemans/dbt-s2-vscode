@@ -6,7 +6,7 @@ editor. The two keys you know still work: **Ctrl+Enter** shows rows, **Ctrl+'** 
 SQL. This page says where everything else went, and what is gone.
 
 Every row below is in 0.9.1; its last column says which version brought it. Your terminal and your
-tasks build as before; they are untouched.
+tasks build as before; they are untouched. *dbt S2: Get Started* opens a tour of the same ground, which also opens by itself the first time dbt S2 starts.
 
 ## The edits (once per repository)
 
@@ -56,7 +56,7 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | *Run Upstream Models*, *Run Downstream Models* | Use the build commands above; there is no run-only variant with neighbours. | 0.4.1 |
 | *Build dbt Project* | *Build Project* | 0.4.1 |
 | *Re-run Command*, run history | *Show Runs*: what ran, how it ended, run it again. | 0.4.1 |
-| *Apply defer configuration* | The setting `dbtS2.dbt.buildArgs`, for example `["--defer", "--state", "<folder>"]`. | 0.4.1 |
+| *Apply defer configuration* | The setting `dbtS2.dbt.buildArgs`, for example `["--defer", "--state", "<folder>"]`. To run only what you changed, deferring to a state folder (`dbtS2.state.path`), choose the **Defer** mode in the **Modified** tab of the panel, which shows the command line before it runs. | 0.4.1, the Modified tab: after 0.10.0 |
 | *Profile CTEs* | *Explain Model* shows SingleStore's plan in the **Query Plan** view, with the steps that move rows between leaves marked; *Profile Model* runs the query once, after asking, and shows the rows and milliseconds of each step. | 0.5.0 |
 | *Generate Documentation YML* | The light bulb in a model: *Describe customer_keys in customer_keys.yml* where the model has no YAML entry, *Add 1 column to customers_current.yml* where its entry lacks columns (in the YAML file too). | 0.4.1 |
 

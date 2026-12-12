@@ -2,11 +2,16 @@
 //! a rule leaves with its reason.
 
 use super::imports::only;
-use super::pipeline::{apply, refactor, settings_of, style_vault, with_values};
-use crate::StyleRule;
+use super::pipeline::{
+    apply, refactor, settings_of, style_vault, with_options, with_values,
+};
 use crate::project_rules::RulesInForce;
 use crate::style::pipeline::{FileOutcome, FileRefactoring};
 use crate::tests::vault::Vault;
+use crate::{
+    CommaPreference, FinalCteWhen, IndentPreference, LayoutSettings, QualifyOrderBy,
+    QualifyScope, QualifySettings, StyleRule,
+};
 
 const STG_ORDERS: &str =
     "with stg_orders as (\n    select * from {{ ref('stg_orders') }}\n)\n\n";
@@ -609,4 +614,113 @@ fn the_light_bulbs_table_names_leave_the_names_qualify_columns_leaves() {
             crate::plan_qualify(&vault.world(), std::path::Path::new(&path), offset);
         assert!(planned.is_err(), "{name}: {planned:?}");
     }
+}
+
+// ---- the options of the structure rules ---------------------------------------------------
+
+#[test]
+fn qualify_columns_always_mode_qualifies_single_input_selects_and_optional_order_by() {
+    let before = format!(
+        "{STG_ORDERS}select order_id, amount as total\nfrom stg_orders\nwhere amount > 0\ngroup by order_id, amount\norder by amount, total\n"
+    );
+    let default = settings_of(&style_vault());
+    let (after, refactoring) =
+        run_rule(StyleRule::QualifyColumns, "one_input", &before, &default);
+    assert_eq!(after, before);
+    assert_eq!(refactoring.outcome, FileOutcome::NothingToDo);
+
+    let always = with_options(default.clone(), |settings| {
+        settings.qualify_columns.scope = QualifyScope::Always;
+    });
+    let (after, refactoring) =
+        run_rule(StyleRule::QualifyColumns, "one_input", &before, &always);
+    assert_eq!(
+        after,
+        format!(
+            "{STG_ORDERS}select stg_orders.order_id, stg_orders.amount as total\nfrom stg_orders\nwhere stg_orders.amount > 0\ngroup by stg_orders.order_id, stg_orders.amount\norder by amount, total\n"
+        ),
+        "{}",
+        refactoring.report
+    );
+
+    let with_order_by = with_options(default, |settings| {
+        settings.qualify_columns = QualifySettings {
+            scope: QualifyScope::Always,
+            order_by: QualifyOrderBy::Qualify,
+        };
+    });
+    let (after, refactoring) = run_rule(
+        StyleRule::QualifyColumns,
+        "one_input",
+        &before,
+        &with_order_by,
+    );
+    assert_eq!(
+        after,
+        format!(
+            "{STG_ORDERS}select stg_orders.order_id, stg_orders.amount as total\nfrom stg_orders\nwhere stg_orders.amount > 0\ngroup by stg_orders.order_id, stg_orders.amount\norder by stg_orders.amount, total\n"
+        ),
+        "{}",
+        refactoring.report
+    );
+    // Two inputs: the order by of a select is no concern of the default.
+    let joined = format!(
+        "{BOTH_IMPORTS}\n\nselect o.order_id, c.customer_id\nfrom stg_orders as o\ninner join stg_customers as c on c.customer_id = o.customer_id\norder by order_id\n"
+    );
+    let (after, _) = run_rule(
+        StyleRule::QualifyColumns,
+        "joined_order_by",
+        &joined,
+        &settings_of(&style_vault()),
+    );
+    assert_eq!(after, joined);
+}
+
+#[test]
+fn final_cte_with_ctes_mode_skips_models_without_ctes() {
+    let plain = "select order_id from {{ ref('stg_orders') }}\n";
+    let default = settings_of(&style_vault());
+    let (after, refactoring) =
+        run_rule(StyleRule::FinalCte, "no_ctes", plain, &default);
+    assert_eq!(refactoring.outcome, FileOutcome::Changes);
+    assert!(after.contains("final as ("), "{after}");
+
+    let with_ctes = with_options(default, |settings| {
+        settings.final_cte_when = FinalCteWhen::WithCtes;
+    });
+    let (after, refactoring) =
+        run_rule(StyleRule::FinalCte, "no_ctes", plain, &with_ctes);
+    assert_eq!(after, plain);
+    assert_eq!(refactoring.outcome, FileOutcome::NothingToDo);
+
+    let has_one = format!("{STG_ORDERS}select order_id from stg_orders\n");
+    let (after, refactoring) =
+        run_rule(StyleRule::FinalCte, "one_cte", &has_one, &with_ctes);
+    assert_eq!(refactoring.outcome, FileOutcome::Changes);
+    assert!(after.contains("final as ("), "{after}");
+}
+
+#[test]
+fn the_layout_the_project_sets_wins_over_the_indent_and_commas_of_the_file() {
+    let before = "with stg_orders as (\n    select * from {{ ref('stg_orders') }}\n)\n\nselect order_id\nfrom stg_orders\n";
+    let default = settings_of(&style_vault());
+    let (after, _) = run_rule(StyleRule::FinalCte, "layout", before, &default);
+    assert_eq!(
+        after,
+        "with stg_orders as (\n    select * from {{ ref('stg_orders') }}\n),\n\nfinal as (\n    select order_id\n    from stg_orders\n)\n\nselect * from final\n"
+    );
+    let two_spaces_leading = with_options(default, |settings| {
+        settings.layout = LayoutSettings {
+            indent: IndentPreference::Spaces(2),
+            commas: CommaPreference::Leading,
+        };
+    });
+    let (after, refactoring) =
+        run_rule(StyleRule::FinalCte, "layout", before, &two_spaces_leading);
+    assert_eq!(
+        after,
+        "with stg_orders as (\n    select * from {{ ref('stg_orders') }}\n)\n\n, final as (\n  select order_id\n  from stg_orders\n)\n\nselect * from final\n",
+        "{}",
+        refactoring.report
+    );
 }

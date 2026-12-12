@@ -860,9 +860,6 @@ impl EngineProject {
 }
 
 impl EngineProject {
-    /// Renders `text` as if it were the saved template of `node`, without saving it:
-    /// in the context of the last render pass of `variant`, writing nothing. Call it
-    /// from the thread that loads and refreshes the project, never during a pass.
     /// Where `sql` holds the value of a variable the project names.
     fn find_held_values(&self, sql: &str) -> Vec<s2_sourcemap::TextSpan> {
         let Some(loaded) = &self.loaded else {
@@ -878,6 +875,9 @@ impl EngineProject {
         .find_in(sql)
     }
 
+    /// Renders `text` as if it were the saved template of `node`, without saving it:
+    /// in the context of the last render pass of `variant`, writing nothing. Call it
+    /// from the thread that loads and refreshes the project, never during a pass.
     pub fn render_buffer(
         &self,
         node: &NodeId,

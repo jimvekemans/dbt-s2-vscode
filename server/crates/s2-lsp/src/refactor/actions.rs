@@ -269,9 +269,14 @@ fn prepare_style_actions(
         else {
             continue;
         };
-        for offered in
-            s2_refactor::offer_style_fixes(world, relative, rule, offset, &options)
-        {
+        let request = s2_refactor::FixOfferRequest {
+            world,
+            file: relative,
+            rule,
+            offset,
+            options,
+        };
+        for offered in s2_refactor::offer_style_fixes(&request) {
             // The one fix of a finding is what Ctrl+. applies; Explain comes after it.
             let preferred = offered.title.starts_with("Fix: ");
             let offer = match offered.plan {

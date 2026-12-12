@@ -35,8 +35,8 @@ serde_json.workspace = true
 sha2 = "0.10"
 signal-hook = "0.4"
 similar = "2.7"
-s2-format = { path = "../../crates/s2-format" }
+s2-format.workspace = true
 
 [dev-dependencies]
-s2-cards = { path = "../../crates/s2-cards" }
+s2-cards.workspace = true
 arrow.workspace = true

@@ -5,7 +5,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value as Json};
 
+use super::extends::{NotReadBecause, find_repository_boundary, read_file_inside};
 use super::settings::select_rule_settings;
+
+/// A settings file of a project is a few lines; one of this size or more is not read.
+const MAX_SETTINGS_BYTES: usize = 2 << 20;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SettingsFileError {
@@ -48,13 +52,39 @@ fn gather_folders_up_to_the_repository(project_dir: &Path) -> Vec<PathBuf> {
 
 /// The six settings the file holds, and nothing else of it.
 pub fn read_settings_json(path: &Path) -> Result<Map<String, Json>, SettingsFileError> {
-    let text = std::fs::read_to_string(path).map_err(|error| {
-        SettingsFileError::Unreadable {
-            path: path.to_path_buf(),
-            reason: error.to_string(),
+    let unreadable = |reason: String| SettingsFileError::Unreadable {
+        path: path.to_path_buf(),
+        reason,
+    };
+    // The file is read as `extends:` reads a file: with its links followed, it must be
+    // inside the repository of the folder that holds `.vscode`.
+    let folder = path
+        .parent()
+        .and_then(Path::parent)
+        .or(path.parent())
+        .unwrap_or(path);
+    let name = path.strip_prefix(folder).unwrap_or(path);
+    let text = read_file_inside(
+        &find_repository_boundary(folder),
+        folder,
+        name,
+        MAX_SETTINGS_BYTES,
+    )
+    .map_err(|why| {
+        match why {
+        NotReadBecause::Leaves => unreadable(
+            "it leaves the repository (it is, or lies in, a link to a place outside it)"
+                .to_string(),
+        ),
+        NotReadBecause::TooBig(_) => {
+            unreadable(format!("it is bigger than {} MB", MAX_SETTINGS_BYTES >> 20))
         }
+        NotReadBecause::Unreadable(reason) => unreadable(reason),
+    }
     })?;
-    match serde_json::from_str::<Json>(&strip_comments_and_trailing_commas(&text)) {
+    // VS Code reads a file that begins with a byte order mark, as other tools write it.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    match serde_json::from_str::<Json>(&strip_comments_and_trailing_commas(text)) {
         Ok(Json::Object(all)) => Ok(select_rule_settings(&all)),
         Ok(_) => Err(SettingsFileError::NotAnObject {
             path: path.to_path_buf(),

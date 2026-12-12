@@ -17,11 +17,13 @@ use s2_lsp::refactor::{EditorFiles, EngineRenderer};
 use s2_project::{NodeId, NodeKind, ProjectNode, SourceColumns};
 use s2_refactor::{
     ChangeSet, Connectivity, DecidePlace, FileOutcome, FileRefactoring, LeftClass,
-    LeftPlace, PlaceKind, PlaceRules, RenderFailure, RenderModel, RulePlaces,
-    StyleOptions, StyleRule, World, apply_edits, describe_count, refactor_file,
+    LeftPlace, PlaceKind, PlaceRules, ProjectFiles, RenderFailure, RenderModel,
+    RulePlaces, StyleOptions, StyleRuleRef, World, apply_edits, describe_count,
+    refactor_file,
 };
 use serde_json::{Map, Value, json};
 
+use crate::atomic::write_atomically;
 use crate::cli::{Cli, OutputFormat, StyleArgs, WarehouseColumnsArg};
 use crate::exit::Exit;
 use crate::rules::{RulesRead, read_rules};
@@ -88,12 +90,33 @@ struct ModelStyle {
     /// Why nothing was made of the model, when that is so.
     reason: Option<String>,
     millis: u64,
-    /// The edits of the file, for `--out`.
+    /// The edits of the file, for `--out`, and the text of the file they were proven on.
     changes: Option<ChangeSet>,
+    proven_on: Option<String>,
+}
+
+/// What reading one model gave: the refactoring, and the text of the model's file that
+/// it ran on (what `--out` writes is made from that text, not from the file read again).
+struct Refactored {
+    refactoring: FileRefactoring,
+    proven_on: Option<String>,
+}
+
+impl From<FileRefactoring> for Refactored {
+    fn from(refactoring: FileRefactoring) -> Refactored {
+        Refactored {
+            refactoring,
+            proven_on: None,
+        }
+    }
 }
 
 impl ModelStyle {
-    fn of(path: &Path, refactoring: FileRefactoring, taken: Duration) -> ModelStyle {
+    fn of(path: &Path, read: Refactored, taken: Duration) -> ModelStyle {
+        let Refactored {
+            refactoring,
+            proven_on,
+        } = read;
         let outcome = match refactoring.outcome {
             FileOutcome::Changes => ModelOutcome::Changed,
             FileOutcome::NothingToDo => ModelOutcome::Nothing,
@@ -116,8 +139,9 @@ impl ModelStyle {
             left: refactoring.left_places,
             decide: refactoring.decide_places,
             reason,
-            millis: u64::try_from(taken.as_millis()).unwrap_or(u64::MAX),
+            millis: millis_of(taken),
             changes: refactoring.changes,
+            proven_on,
         }
     }
 
@@ -129,8 +153,9 @@ impl ModelStyle {
             left: Vec::new(),
             decide: Vec::new(),
             reason: Some(reason),
-            millis: u64::try_from(taken.as_millis()).unwrap_or(u64::MAX),
+            millis: millis_of(taken),
             changes: None,
+            proven_on: None,
         }
     }
 
@@ -169,6 +194,8 @@ struct StyleRun {
     /// Files of the project that did not load.
     load_problems: Vec<FileProblem>,
     models: Vec<ModelStyle>,
+    /// The models `--out` was to write and did not.
+    write_failures: Vec<WriteFailure>,
     load_time: Duration,
     time: Duration,
 }
@@ -240,22 +267,29 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
                 open: None,
                 unsaved: &[],
             };
-            refactor_file(&world, &job.path, &options)
+            let refactoring = refactor_file(&world, &job.path, &options);
+            // Read once for the proof, kept by `files`: the text it ran on.
+            let proven_on = files.read_file(&job.path);
+            Refactored {
+                refactoring,
+                proven_on,
+            }
         },
         files_of,
     );
     let models = name_what_the_project_says(models, &jobs, &indexed);
-    let mut not_written = Vec::new();
-    if let Some(out) = &out {
-        not_written = write_refactored(&models, &root, out)?;
-    }
-    for path in &not_written {
-        eprintln!("{}", describe_not_written(path));
+    let write_failures = match &out {
+        Some(out) => write_refactored(&models, out),
+        None => Vec::new(),
+    };
+    for failure in &write_failures {
+        eprintln!("{}", failure.describe());
     }
     let run = StyleRun {
         rules: read,
         load_problems: describe_load_problems(&indexed),
         models,
+        write_failures,
         load_time,
         time: started.elapsed().saturating_sub(load_time),
     };
@@ -263,21 +297,47 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
         OutputFormat::Text => say!("{}", describe_run(&run)),
         OutputFormat::Json => sayln!("{:#}", run_to_json(&run)),
     }
-    Ok(decide_exit(&run, args.check, !not_written.is_empty()))
+    let check = match args.check {
+        true => CheckMode::FailWhenAModelWouldChange,
+        false => CheckMode::Report,
+    };
+    let written = match run.write_failures.is_empty() {
+        true => WriteOutcome::Complete,
+        false => WriteOutcome::SomeNotWritten,
+    };
+    Ok(decide_exit(&run, check, written))
+}
+
+/// What `--check` asks of the exit code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckMode {
+    /// Exit 0 whatever would change.
+    Report,
+    /// Exit 1 when a model would change.
+    FailWhenAModelWouldChange,
+}
+
+/// Whether `--out` wrote every model it was to write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteOutcome {
+    Complete,
+    SomeNotWritten,
 }
 
 /// Exit 1 for a run that could not read everything or write what `--out` asked for, and
 /// with `--check` for a model that would change.
-fn decide_exit(run: &StyleRun, check: bool, not_written: bool) -> Exit {
+fn decide_exit(run: &StyleRun, check: CheckMode, written: WriteOutcome) -> Exit {
     let count = |outcome: ModelOutcome| {
         run.models
             .iter()
             .filter(|model| model.outcome == outcome)
             .count()
     };
-    let unread =
-        count(ModelOutcome::Failed) > 0 || !run.load_problems.is_empty() || not_written;
-    let would_change = check && count(ModelOutcome::Changed) > 0;
+    let unread = count(ModelOutcome::Failed) > 0
+        || !run.load_problems.is_empty()
+        || written == WriteOutcome::SomeNotWritten;
+    let would_change = check == CheckMode::FailWhenAModelWouldChange
+        && count(ModelOutcome::Changed) > 0;
     match unread || would_change {
         true => Exit::NotDone,
         false => Exit::Done,
@@ -444,14 +504,28 @@ fn resolve_folder(folder: &Path) -> Option<PathBuf> {
     Some(resolved)
 }
 
-/// The text Refactor File would leave, for each model that changes, under `out`; the
-/// models that were not written because their path leaves the project's folders.
-fn write_refactored(
-    models: &[ModelStyle],
-    root: &Path,
-    out: &Path,
-) -> miette::Result<Vec<PathBuf>> {
-    let mut not_written = Vec::new();
+/// A model `--out` was to write and did not, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WriteFailure {
+    path: PathBuf,
+    reason: String,
+}
+
+impl WriteFailure {
+    fn describe(&self) -> String {
+        format!(
+            "not written under --out: {}: {}",
+            self.path.display(),
+            self.reason
+        )
+    }
+}
+
+/// The text Refactor File would leave, for each model that changes, under `out`: the
+/// text each model was proven on with its edits, written whole or not at all. A model that
+/// cannot be written is a failure of its own and the others are still written.
+fn write_refactored(models: &[ModelStyle], out: &Path) -> Vec<WriteFailure> {
+    let mut failures = Vec::new();
     for model in models {
         let Some(changes) = model
             .changes
@@ -460,36 +534,52 @@ fn write_refactored(
         else {
             continue;
         };
-        let leaves_the_project = model.path.is_absolute()
-            || model
-                .path
-                .components()
-                .any(|part| matches!(part, Component::ParentDir));
-        if leaves_the_project {
-            not_written.push(model.path.clone());
-            continue;
+        if let Err(reason) = write_model(model, changes, out) {
+            failures.push(WriteFailure {
+                path: model.path.clone(),
+                reason,
+            });
         }
-        let original =
-            std::fs::read_to_string(root.join(&model.path)).map_err(|error| {
-                miette!("cannot read {}: {error}", model.path.display())
-            })?;
-        let target = out.join(&model.path);
-        if let Some(folder) = target.parent() {
-            std::fs::create_dir_all(folder).map_err(|error| {
-                miette!("cannot make {}: {error}", folder.display())
-            })?;
-        }
-        std::fs::write(&target, apply_edits(&original, &changes.edits))
-            .map_err(|error| miette!("cannot write {}: {error}", target.display()))?;
     }
-    Ok(not_written)
+    failures
 }
 
-fn describe_not_written(path: &Path) -> String {
-    format!(
-        "not written under --out: {} lies outside the project's folders",
-        path.display()
-    )
+fn write_model(
+    model: &ModelStyle,
+    changes: &ChangeSet,
+    out: &Path,
+) -> Result<(), String> {
+    let leaves_the_project = model.path.is_absolute()
+        || model
+            .path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir));
+    if leaves_the_project {
+        return Err("it lies outside the project's folders".to_string());
+    }
+    let proven_on = model
+        .proven_on
+        .as_deref()
+        .ok_or("the text the changes were proven on is not known")?;
+    let edits: Vec<_> = changes
+        .edits
+        .iter()
+        .filter(|edit| edit.file == model.path)
+        .cloned()
+        .collect();
+    let fits = |edit: &s2_refactor::Edit| {
+        proven_on.get(edit.span.start..edit.span.end) == Some(edit.old.as_str())
+    };
+    if edits.len() != changes.edits.len() || !edits.iter().all(fits) {
+        return Err("an edit does not fit the text it was proven on".to_string());
+    }
+    let target = out.join(&model.path);
+    if let Some(folder) = target.parent() {
+        std::fs::create_dir_all(folder)
+            .map_err(|error| format!("cannot make {}: {error}", folder.display()))?;
+    }
+    write_atomically(&target, &apply_edits(proven_on, &edits))
+        .map_err(|error| format!("cannot write {}: {error}", target.display()))
 }
 
 // ---- reading the models ----------------------------------------------------------
@@ -557,7 +647,7 @@ impl Drop for QuietPanics {
 fn refactor_models<W>(
     jobs: &[Job],
     threads: usize,
-    refactor: impl Fn(&W, &Job) -> FileRefactoring + Sync,
+    refactor: impl Fn(&W, &Job) -> Refactored + Sync,
     files: impl Fn() -> W + Sync,
 ) -> Vec<ModelStyle> {
     let _quiet = QuietPanics::hold();
@@ -618,7 +708,7 @@ fn refactor_models<W>(
 fn refactor_without_stopping<W>(
     files: &W,
     job: &Job,
-    refactor: &impl Fn(&W, &Job) -> FileRefactoring,
+    refactor: &impl Fn(&W, &Job) -> Refactored,
 ) -> ModelStyle {
     let started = Instant::now();
     let attempt = catch_unwind(AssertUnwindSafe(|| refactor(files, job)));
@@ -666,27 +756,50 @@ fn describe_problem(problem: &FileProblem, severity: &str, code: &str) -> String
     )
 }
 
+/// The rule a place was left for, or the whole model.
+fn left_id(place: &LeftPlace) -> &str {
+    place
+        .rule
+        .as_ref()
+        .map_or("(whole model)", StyleRuleRef::id)
+}
+
 fn describe_model(model: &ModelStyle) -> String {
     let mut text = format!("{}  {}\n", model.path.display(), describe_headline(model));
-    if !model.changed.is_empty() {
-        let per_rule: Vec<String> = model
-            .changed
+    let (project, built_in): (Vec<&RulePlaces>, Vec<&RulePlaces>) = model
+        .changed
+        .iter()
+        .partition(|rule| matches!(rule.rule, StyleRuleRef::Custom(_)));
+    for (label, rules) in [("changes", built_in), ("project", project)] {
+        if rules.is_empty() {
+            continue;
+        }
+        let per_rule: Vec<String> = rules
             .iter()
             .map(|rule| format!("{} {}", rule.rule.id(), rule.places))
             .collect();
-        text.push_str(&format!("    changes  {}\n", per_rule.join(", ")));
+        text.push_str(&format!("    {label:<8} {}\n", per_rule.join(", ")));
     }
+    // The usual 16, or the longest id of the model when that is more, so that the text
+    // after an id stays in its column.
+    let id_width = model
+        .left
+        .iter()
+        .map(left_id)
+        .chain(model.decide.iter().map(|place| place.rule.id()))
+        .map(|id| id.chars().count())
+        .fold(16, usize::max);
     for place in &model.left {
         text.push_str(&format!(
-            "    left     line {:<4} {:<16} {}\n",
+            "    left     line {:<4} {:<id_width$} {}\n",
             place.line,
-            place.rule.map_or("(whole model)", StyleRule::id),
+            left_id(place),
             place.reason
         ));
     }
     for place in &model.decide {
         text.push_str(&format!(
-            "    decide   line {:<4} {:<16} {}\n",
+            "    decide   line {:<4} {:<id_width$} {}\n",
             place.line,
             place.rule.id(),
             place.what
@@ -720,13 +833,19 @@ fn describe_headline(model: &ModelStyle) -> String {
 fn describe_totals(run: &StyleRun) -> String {
     let totals = count_totals(run);
     let mut lines = vec![describe_models_total(run, &totals)];
-    if !totals.places.is_empty() {
-        let places: usize = totals.places.values().sum();
+    let (project, built_in) = split_project_defined(&totals.places);
+    for (label, places) in
+        [("Changes", built_in), ("By project-defined rules", project)]
+    {
+        if places.is_empty() {
+            continue;
+        }
+        let count: usize = places.values().sum();
         lines.push(format!(
-            "Changes: {} by {} ({})",
-            describe_count(places, "place", "places"),
-            describe_count(totals.places.len(), "rule", "rules"),
-            describe_per_rule(&totals.places),
+            "{label}: {} by {} ({})",
+            describe_count(count, "place", "places"),
+            describe_count(places.len(), "rule", "rules"),
+            describe_per_rule(&places),
         ));
     }
     if !totals.left.is_empty() {
@@ -749,6 +868,12 @@ fn describe_totals(run: &StyleRun) -> String {
         lines.push(format!(
             "Files that did not load: {}",
             run.load_problems.len()
+        ));
+    }
+    if !run.write_failures.is_empty() {
+        lines.push(format!(
+            "Not written under --out: {} (the lines on the error output say why)",
+            run.write_failures.len()
         ));
     }
     lines.push(format!(
@@ -784,7 +909,17 @@ fn describe_models_total(run: &StyleRun, totals: &Totals) -> String {
     }
 }
 
-fn describe_per_rule(counts: &BTreeMap<StyleRule, usize>) -> String {
+/// The counts of the rules the project defines, and those of the built-in rules.
+fn split_project_defined(
+    counts: &BTreeMap<StyleRuleRef, usize>,
+) -> (BTreeMap<StyleRuleRef, usize>, BTreeMap<StyleRuleRef, usize>) {
+    counts
+        .iter()
+        .map(|(rule, count)| (rule.clone(), *count))
+        .partition(|(rule, _)| matches!(rule, StyleRuleRef::Custom(_)))
+}
+
+fn describe_per_rule(counts: &BTreeMap<StyleRuleRef, usize>) -> String {
     counts
         .iter()
         .map(|(rule, count)| format!("{} {count}", rule.id()))
@@ -796,9 +931,9 @@ fn describe_per_rule(counts: &BTreeMap<StyleRule, usize>) -> String {
 
 struct Totals {
     outcomes: BTreeMap<ModelOutcome, usize>,
-    places: BTreeMap<StyleRule, usize>,
+    places: BTreeMap<StyleRuleRef, usize>,
     left: BTreeMap<LeftClass, usize>,
-    decide: BTreeMap<StyleRule, usize>,
+    decide: BTreeMap<StyleRuleRef, usize>,
 }
 
 fn count_totals(run: &StyleRun) -> Totals {
@@ -811,13 +946,13 @@ fn count_totals(run: &StyleRun) -> Totals {
     for model in &run.models {
         *totals.outcomes.entry(model.outcome).or_default() += 1;
         for rule in &model.changed {
-            *totals.places.entry(rule.rule).or_default() += rule.places;
+            *totals.places.entry(rule.rule.clone()).or_default() += rule.places;
         }
         for place in &model.left {
             *totals.left.entry(place.class()).or_default() += 1;
         }
         for place in &model.decide {
-            *totals.decide.entry(place.rule).or_default() += 1;
+            *totals.decide.entry(place.rule.clone()).or_default() += 1;
         }
     }
     totals
@@ -832,8 +967,20 @@ fn run_to_json(run: &StyleRun) -> Value {
         "problems": run.rules.problems_to_json(),
         "load_problems": run.load_problems.iter().map(problem_to_json).collect::<Vec<_>>(),
         "models": models,
+        "write_failures": run.write_failures.iter().map(write_failure_to_json).collect::<Vec<_>>(),
         "totals": totals_to_json(run),
     })
+}
+
+fn write_failure_to_json(failure: &WriteFailure) -> Value {
+    json!({
+        "path": failure.path.display().to_string(),
+        "reason": failure.reason,
+    })
+}
+
+fn millis_of(taken: Duration) -> u64 {
+    u64::try_from(taken.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn problem_to_json(problem: &FileProblem) -> Value {
@@ -856,7 +1003,7 @@ fn model_to_json(model: &ModelStyle) -> Value {
         .iter()
         .map(|place| {
             json!({
-                "rule": place.rule.map(StyleRule::id),
+                "rule": place.rule.as_ref().map(StyleRuleRef::id),
                 "line": place.line,
                 "class": place.class().id(),
                 "reason": place.reason,
@@ -874,10 +1021,17 @@ fn model_to_json(model: &ModelStyle) -> Value {
             })
         })
         .collect();
+    let project_defined: Map<String, Value> = model
+        .changed
+        .iter()
+        .filter(|rule| matches!(rule.rule, StyleRuleRef::Custom(_)))
+        .map(|rule| (rule.rule.id().to_string(), json!(rule.places)))
+        .collect();
     json!({
         "path": model.path.display().to_string(),
         "outcome": model.outcome.id(),
         "changed": changed,
+        "changed_by_project_rules": project_defined,
         "left": left,
         "decide": decide,
         "reason": model.reason,
@@ -895,6 +1049,8 @@ fn totals_to_json(run: &StyleRun) -> Value {
         })
         .collect();
     let places = count_per_rule_to_json(&totals.places);
+    let (project, _) = split_project_defined(&totals.places);
+    let project_defined = count_per_rule_to_json(&project);
     let decide = count_per_rule_to_json(&totals.decide);
     let left: Map<String, Value> = LeftClass::ALL
         .iter()
@@ -906,15 +1062,18 @@ fn totals_to_json(run: &StyleRun) -> Value {
     json!({
         "models": models,
         "places": places,
+        "places_by_project_rules": project_defined,
         "left": left,
         "decide": decide,
         "load_problems": run.load_problems.len(),
-        "load_ms": u64::try_from(run.load_time.as_millis()).unwrap_or(u64::MAX),
-        "ms": u64::try_from(run.time.as_millis()).unwrap_or(u64::MAX),
+        "load_ms": millis_of(run.load_time),
+        "ms": millis_of(run.time),
     })
 }
 
-fn count_per_rule_to_json(counts: &BTreeMap<StyleRule, usize>) -> Map<String, Value> {
+fn count_per_rule_to_json(
+    counts: &BTreeMap<StyleRuleRef, usize>,
+) -> Map<String, Value> {
     counts
         .iter()
         .map(|(rule, count)| (rule.id().to_string(), json!(count)))
@@ -923,6 +1082,8 @@ fn count_per_rule_to_json(counts: &BTreeMap<StyleRule, usize>) -> Map<String, Va
 
 #[cfg(test)]
 mod tests {
+    use s2_refactor::StyleRule;
+
     use super::*;
 
     /// The panic hook belongs to the process: tests that read models take turns.
@@ -974,7 +1135,7 @@ mod tests {
                     if job.path == Path::new("b.sql") {
                         panic!("a model the rules cannot read");
                     }
-                    follows_the_style()
+                    follows_the_style().into()
                 },
                 || (),
             );
@@ -1017,7 +1178,12 @@ mod tests {
     fn the_panic_hook_is_the_one_the_process_had_once_the_models_are_read() {
         let _turn = take_the_turn();
         let jobs = [job("a.sql")];
-        refactor_models(&jobs, 1, |_: &(), _: &Job| follows_the_style(), || ());
+        refactor_models(
+            &jobs,
+            1,
+            |_: &(), _: &Job| follows_the_style().into(),
+            || (),
+        );
         PANIC_AT.with(|last| *last.borrow_mut() = None);
         let _ = catch_unwind(|| panic!("after the run"));
         assert_eq!(PANIC_AT.with(|last| last.borrow().clone()), None);
@@ -1031,7 +1197,7 @@ mod tests {
             let models = refactor_models(
                 &jobs,
                 threads,
-                |_: &(), _: &Job| follows_the_style(),
+                |_: &(), _: &Job| follows_the_style().into(),
                 || -> () { panic!("no files") },
             );
             assert_eq!(
@@ -1053,6 +1219,7 @@ mod tests {
             rules: RulesRead::only_built_in(),
             load_problems: Vec::new(),
             models,
+            write_failures: Vec::new(),
             load_time: Duration::ZERO,
             time: Duration::ZERO,
         }
@@ -1069,18 +1236,21 @@ mod tests {
     fn the_exit_code_is_1_for_a_model_that_failed_and_with_check_for_one_that_would_change()
      {
         let changes = run_of(vec![model(ModelOutcome::Changed)]);
-        assert_eq!(decide_exit(&changes, false, false), Exit::Done);
-        assert_eq!(decide_exit(&changes, true, false), Exit::NotDone);
-        assert_eq!(decide_exit(&changes, false, true), Exit::NotDone);
+        let (report, fail) = (CheckMode::Report, CheckMode::FailWhenAModelWouldChange);
+        let (complete, partial) =
+            (WriteOutcome::Complete, WriteOutcome::SomeNotWritten);
+        assert_eq!(decide_exit(&changes, report, complete), Exit::Done);
+        assert_eq!(decide_exit(&changes, fail, complete), Exit::NotDone);
+        assert_eq!(decide_exit(&changes, report, partial), Exit::NotDone);
         let failed = run_of(vec![model(ModelOutcome::Failed)]);
-        assert_eq!(decide_exit(&failed, false, false), Exit::NotDone);
+        assert_eq!(decide_exit(&failed, report, complete), Exit::NotDone);
         for outcome in [
             ModelOutcome::Nothing,
             ModelOutcome::NothingProven,
             ModelOutcome::DoesNotCompile,
         ] {
             let run = run_of(vec![model(outcome)]);
-            assert_eq!(decide_exit(&run, true, false), Exit::Done, "{outcome:?}");
+            assert_eq!(decide_exit(&run, fail, complete), Exit::Done, "{outcome:?}");
         }
     }
 
@@ -1166,7 +1336,9 @@ mod tests {
                 )
             },
         );
-        let rules = s2_refactor::RulesInForce::built_in().then(&decided);
+        let rules = s2_refactor::RulesInForce::built_in()
+            .then(&decided)
+            .finalize();
         let options = StyleOptions {
             rules: &rules,
             connectivity: Connectivity::Live,
@@ -1186,7 +1358,7 @@ mod tests {
         refactoring
             .changed_by_rule
             .iter()
-            .map(|rule| (rule.rule, rule.places))
+            .map(|rule| (rule.rule.built_in().expect("a built-in rule"), rule.places))
             .collect()
     }
 
@@ -1207,7 +1379,12 @@ mod tests {
         );
         assert_eq!(
             changed_rules(&refactoring),
-            [(StyleRule::CaseOverIf, 1), (StyleRule::AliasAs, 1)],
+            [
+                (StyleRule::ImportsFirst, 1),
+                (StyleRule::FinalCte, 1),
+                (StyleRule::CaseOverIf, 1),
+                (StyleRule::AliasAs, 1),
+            ],
             "{}",
             refactoring.report
         );
@@ -1232,14 +1409,18 @@ mod tests {
         );
         assert_eq!(
             changed_rules(&refactoring),
-            [(StyleRule::AliasAs, 1)],
+            [
+                (StyleRule::ImportsFirst, 1),
+                (StyleRule::FinalCte, 1),
+                (StyleRule::AliasAs, 1),
+            ],
             "{}",
             refactoring.report
         );
         let [left] = refactoring.left_places.as_slice() else {
             panic!("{}", refactoring.report);
         };
-        assert_eq!(left.rule, Some(StyleRule::PipesConcat));
+        assert_eq!(left.rule, Some(StyleRule::PipesConcat.into()));
         assert!(
             left.reason.starts_with(
                 "this place was not changed: SingleStore gives the column `a` the type `"
@@ -1276,16 +1457,21 @@ mod tests {
             reason: None,
             millis: 0,
             changes: Some(changes),
+            proven_on: Some("select 1\n".to_string()),
         }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let root = std::env::temp_dir()
+            .join(format!("dbt-s2-style-unit-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
     }
 
     #[test]
     fn a_model_whose_path_leaves_the_project_is_not_written_under_out() {
-        let root = std::env::temp_dir()
-            .join(format!("dbt-s2-style-unit-{}-leaves", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("project/models")).unwrap();
-        std::fs::write(root.join("project/models/a.sql"), "select 1\n").unwrap();
+        let root = scratch("leaves");
         std::fs::write(root.join("outside.sql"), "select 2\n").unwrap();
         let absolute = root.join("outside.sql");
         let models = [
@@ -1295,19 +1481,20 @@ mod tests {
             changed_model(absolute.to_str().unwrap()),
         ];
         let out = root.join("out");
-        let not_written =
-            write_refactored(&models, &root.join("project"), &out).unwrap();
+        let failures = write_refactored(&models, &out);
+        let paths: Vec<&Path> =
+            failures.iter().map(|found| found.path.as_path()).collect();
         assert_eq!(
-            not_written,
+            paths,
             [
-                PathBuf::from("../outside.sql"),
-                PathBuf::from("models/../../outside.sql"),
-                absolute.clone(),
+                Path::new("../outside.sql"),
+                Path::new("models/../../outside.sql"),
+                absolute.as_path(),
             ]
         );
         assert_eq!(
-            describe_not_written(&not_written[0]),
-            "not written under --out: ../outside.sql lies outside the project's folders"
+            failures[0].describe(),
+            "not written under --out: ../outside.sql: it lies outside the project's folders"
         );
         assert_eq!(
             std::fs::read_to_string(out.join("models/a.sql")).unwrap(),
@@ -1322,6 +1509,116 @@ mod tests {
         let written: Vec<_> = std::fs::read_dir(&out).unwrap().collect();
         assert_eq!(written.len(), 1, "only the one model's folder was made");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_is_written_is_the_text_the_changes_were_proven_on_and_not_the_file_as_it_is_now()
+     {
+        let root = scratch("proven");
+        // The proof ran on `select 1`; the file on disk was saved over since.
+        std::fs::create_dir_all(root.join("project/models")).unwrap();
+        std::fs::write(root.join("project/models/a.sql"), "select 999\n").unwrap();
+        let out = root.join("out");
+        let failures = write_refactored(&[changed_model("models/a.sql")], &out);
+        assert_eq!(failures, []);
+        assert_eq!(
+            std::fs::read_to_string(out.join("models/a.sql")).unwrap(),
+            "-- changed\nselect 1\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("project/models/a.sql")).unwrap(),
+            "select 999\n",
+            "the project is not written"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_edit_that_does_not_fit_the_proven_text_is_that_models_failure_and_not_a_skipped_edit()
+     {
+        let root = scratch("unfit");
+        let mut shifted = changed_model("models/a.sql");
+        // The text the edit replaces is not the text there.
+        let changes = shifted.changes.as_mut().unwrap();
+        changes.edits[0].span = s2_sql::TextSpan::new(0, 6);
+        changes.edits[0].old = "select".to_string();
+        shifted.proven_on = Some("insert 1\n".to_string());
+        let mut other_file = changed_model("models/c.sql");
+        other_file.changes.as_mut().unwrap().edits[0].file =
+            PathBuf::from("models/z.sql");
+        let mut unknown = changed_model("models/d.sql");
+        unknown.proven_on = None;
+        let models = [shifted, changed_model("models/b.sql"), other_file, unknown];
+        let failures = write_refactored(&models, &root);
+        let reasons: Vec<(&Path, &str)> = failures
+            .iter()
+            .map(|found| (found.path.as_path(), found.reason.as_str()))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                (
+                    Path::new("models/a.sql"),
+                    "an edit does not fit the text it was proven on"
+                ),
+                (
+                    Path::new("models/c.sql"),
+                    "an edit does not fit the text it was proven on"
+                ),
+                (
+                    Path::new("models/d.sql"),
+                    "the text the changes were proven on is not known"
+                ),
+            ]
+        );
+        assert!(!root.join("models/a.sql").exists());
+        assert!(root.join("models/b.sql").exists(), "the others are written");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_written_does_not_stop_the_ones_after_it() {
+        let root = scratch("blocked");
+        // A file where the folder of two of the models belongs.
+        let out = root.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("blocked"), "in the way").unwrap();
+        let models = [
+            changed_model("blocked/a.sql"),
+            changed_model("free/b.sql"),
+            changed_model("blocked/c.sql"),
+        ];
+        let failures = write_refactored(&models, &out);
+        let paths: Vec<&Path> =
+            failures.iter().map(|found| found.path.as_path()).collect();
+        assert_eq!(
+            paths,
+            [Path::new("blocked/a.sql"), Path::new("blocked/c.sql")]
+        );
+        assert!(
+            failures[0].reason.starts_with("cannot make "),
+            "{failures:?}"
+        );
+        assert!(out.join("free/b.sql").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_write_that_failed_is_a_failure_of_the_run_in_the_json_the_text_and_the_exit_code()
+     {
+        let failure = WriteFailure {
+            path: PathBuf::from("models/a.sql"),
+            reason: "cannot make out/models: no".to_string(),
+        };
+        let mut run = run_of(vec![model(ModelOutcome::Changed)]);
+        run.write_failures = vec![failure];
+        assert_eq!(
+            run_to_json(&run)["write_failures"],
+            json!([{"path": "models/a.sql", "reason": "cannot make out/models: no"}])
+        );
+        assert!(describe_totals(&run).contains("Not written under --out: 1"));
+        let written = WriteOutcome::SomeNotWritten;
+        assert_eq!(decide_exit(&run, CheckMode::Report, written), Exit::NotDone);
     }
 
     #[test]

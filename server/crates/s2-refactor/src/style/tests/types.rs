@@ -45,7 +45,7 @@ fn cast_operator_writes_a_char_cast_as_varchar_when_the_value_is_known_to_be_no_
     let changed: Vec<(StyleRule, usize)> = refactoring
         .changed_by_rule
         .iter()
-        .map(|rule| (rule.rule, rule.places))
+        .map(|rule| (rule.rule.expect_built_in(), rule.places))
         .collect();
     assert_eq!(changed, [(StyleRule::CastOperator, 2)]);
     assert_eq!(refactoring.left_places, []);
@@ -66,7 +66,13 @@ fn a_char_cast_of_a_double_or_of_a_value_whose_type_is_not_known_is_for_you_to_d
     let decide: Vec<(StyleRule, u64, &str)> = refactoring
         .decide_places
         .iter()
-        .map(|place| (place.rule, place.line, place.what.as_str()))
+        .map(|place| {
+            (
+                place.rule.expect_built_in(),
+                place.line,
+                place.what.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         decide,
@@ -133,7 +139,15 @@ fn left_of(refactoring: &crate::FileRefactoring) -> Vec<(Option<StyleRule>, &str
     refactoring
         .left_places
         .iter()
-        .map(|place| (place.rule, place.reason.as_str()))
+        .map(|place| {
+            (
+                place
+                    .rule
+                    .as_ref()
+                    .map(crate::StyleRuleRef::expect_built_in),
+                place.reason.as_str(),
+            )
+        })
         .collect()
 }
 
@@ -334,7 +348,15 @@ fn live_a_step_that_gives_a_column_another_type_is_dropped_naming_the_column_and
     let left: Vec<(Option<StyleRule>, &str)> = refactoring
         .left_places
         .iter()
-        .map(|place| (place.rule, place.reason.as_str()))
+        .map(|place| {
+            (
+                place
+                    .rule
+                    .as_ref()
+                    .map(crate::StyleRuleRef::expect_built_in),
+                place.reason.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         left,
@@ -448,7 +470,15 @@ fn a_cast_whose_type_jinja_writes_is_left_and_no_text_shows_what_jinja_wrote() {
     let left: Vec<(Option<StyleRule>, &str)> = refactoring
         .left_places
         .iter()
-        .map(|place| (place.rule, place.reason.as_str()))
+        .map(|place| {
+            (
+                place
+                    .rule
+                    .as_ref()
+                    .map(crate::StyleRuleRef::expect_built_in),
+                place.reason.as_str(),
+            )
+        })
         .collect();
     let reason = "Jinja writes the type of this cast, and can write another";
     assert_eq!(
@@ -651,7 +681,15 @@ fn reasons_of(refactoring: &FileRefactoring) -> Vec<(Option<StyleRule>, &str)> {
     refactoring
         .left_places
         .iter()
-        .map(|place| (place.rule, place.reason.as_str()))
+        .map(|place| {
+            (
+                place
+                    .rule
+                    .as_ref()
+                    .map(crate::StyleRuleRef::expect_built_in),
+                place.reason.as_str(),
+            )
+        })
         .collect()
 }
 
@@ -822,7 +860,12 @@ fn case_over_if_of(refactoring: &crate::FileRefactoring) -> (usize, Vec<String>)
     let left = refactoring
         .left_places
         .iter()
-        .filter(|place| place.rule == Some(StyleRule::CaseOverIf))
+        .filter(|place| {
+            place
+                .rule
+                .as_ref()
+                .is_some_and(|rule| *rule == StyleRule::CaseOverIf)
+        })
         .map(|place| place.reason.clone())
         .collect();
     (made, left)

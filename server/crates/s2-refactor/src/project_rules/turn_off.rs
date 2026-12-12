@@ -4,7 +4,8 @@
 use s2_sql::TextSpan;
 
 use super::files::ProjectFileRead;
-use super::model::{Place, PlaceKind, ProjectFileName, ProjectRule, RulesInForce};
+use super::model::{PlaceKind, ProjectFileName, ProjectRule, RulesInForce};
+use crate::style::CustomRuleId;
 
 const NEW_FILE_HEADER: &str =
     "# dbt S2: the checks and the house style of this project.\n";
@@ -29,17 +30,11 @@ pub enum TurnOffRefusal {
         "`rules:` in {file} is not written one line per rule, so dbt S2 does not edit it: \
          write `{rule}: off` there"
     )]
-    RulesNotInBlockStyle {
-        file: &'static str,
-        rule: &'static str,
-    },
+    RulesNotInBlockStyle { file: &'static str, rule: String },
     #[error(
         "{file} names `{rule}` in a way dbt S2 does not edit: change its state there"
     )]
-    StateNotOnItsLine {
-        file: &'static str,
-        rule: &'static str,
-    },
+    StateNotOnItsLine { file: &'static str, rule: String },
     #[error("dbt S2 could not read {file}, so it does not edit it: see its problem")]
     FileNotRead { file: &'static str },
 }
@@ -50,12 +45,42 @@ pub fn plan_turn_off(
     rules: &RulesInForce,
     rule: ProjectRule,
 ) -> Result<ProjectFileTurnOff, TurnOffRefusal> {
+    let named = read.name.and_then(|file| {
+        rules
+            .rule(rule)
+            .said_by(PlaceKind::ProjectFile(file))
+            .and_then(|said| said.place.line())
+    });
+    plan_turn_off_of(read, rule.id(), named)
+}
+
+/// The edit that writes `<id>: off` under `rules:` for a rule that the project defines.
+pub fn plan_turn_off_custom(
+    read: &ProjectFileRead,
+    rules: &RulesInForce,
+    id: &CustomRuleId,
+) -> Result<ProjectFileTurnOff, TurnOffRefusal> {
+    let in_force = rules.custom_state(id);
+    let named = read.name.and_then(|file| {
+        in_force
+            .said_by(PlaceKind::ProjectFile(file))
+            .and_then(|said| said.place.line())
+    });
+    plan_turn_off_of(read, id.as_str(), named)
+}
+
+/// `named` is the line of the project file that names the rule's state, when one does.
+fn plan_turn_off_of(
+    read: &ProjectFileRead,
+    id: &str,
+    named: Option<u32>,
+) -> Result<ProjectFileTurnOff, TurnOffRefusal> {
     let Some(file) = read.name else {
         return Ok(ProjectFileTurnOff {
             file: ProjectFileName::DbtS2Yml,
             creates_the_file: true,
             replaces: TextSpan::new(0, 0),
-            text: format!("{NEW_FILE_HEADER}rules:\n{INDENT}{}: off\n", rule.id()),
+            text: format!("{NEW_FILE_HEADER}rules:\n{INDENT}{id}: off\n"),
         });
     };
     let text = &read.text;
@@ -65,31 +90,39 @@ pub fn plan_turn_off(
             file: file.as_str(),
         });
     }
-    let named = rules
-        .rule(rule)
-        .said_by(PlaceKind::ProjectFile(file))
-        .map(|said| said.place);
-    if let Some(Place::ProjectFile { line, .. }) = named {
-        return change_the_state_on(file, text, line, rule);
+    if let Some(line) = named {
+        return change_the_state_on(file, text, line, id);
     }
     // A line for the rule that the file's reader found wrong is not written a second time.
-    if let Some(line) = find_line_of_key(text, rule.id()) {
-        return change_the_state_on(file, text, line, rule);
+    if let Some(line) = find_line_of_key(text, id) {
+        return change_the_state_on(file, text, line, id);
     }
-    add_a_line_under_rules(file, text, rule)
+    add_a_line_under_rules(file, text, id)
 }
 
-/// The line (from 1) whose key is `id`, with or without quotes and case.
+/// The line (from 1) under `rules:` whose key is `id`, with or without quotes and case.
+/// A key of another part of the file (`style:` has a `coalesce` too) is not the state.
 fn find_line_of_key(text: &str, id: &str) -> Option<u32> {
-    text.lines()
-        .position(|line| {
-            let key = line.split(':').next().unwrap_or_default();
-            key.trim()
-                .trim_matches(['"', '\''])
-                .eq_ignore_ascii_case(id)
-                && line.contains(':')
-        })
-        .and_then(|at| u32::try_from(at + 1).ok())
+    let mut under_rules = false;
+    for (at, line) in text.lines().enumerate() {
+        let line = line.strip_prefix('\u{feff}').unwrap_or(line);
+        let is_blank_or_comment =
+            line.trim().is_empty() || line.trim_start().starts_with('#');
+        if !is_blank_or_comment && !line.starts_with([' ', '\t']) {
+            under_rules = line.starts_with("rules:");
+            continue;
+        }
+        let key = line.split(':').next().unwrap_or_default();
+        let is_the_key = key
+            .trim()
+            .trim_matches(['"', '\''])
+            .eq_ignore_ascii_case(id)
+            && line.contains(':');
+        if under_rules && !is_blank_or_comment && is_the_key {
+            return u32::try_from(at + 1).ok();
+        }
+    }
+    None
 }
 
 /// The state is the word after the key's colon: it becomes `off`, and a comment after it
@@ -98,11 +131,11 @@ fn change_the_state_on(
     file: ProjectFileName,
     text: &str,
     line: u32,
-    rule: ProjectRule,
+    id: &str,
 ) -> Result<ProjectFileTurnOff, TurnOffRefusal> {
     let refused = TurnOffRefusal::StateNotOnItsLine {
         file: file.as_str(),
-        rule: rule.id(),
+        rule: id.to_string(),
     };
     let start = line_starts(text)
         .nth((line as usize).saturating_sub(1))
@@ -132,14 +165,23 @@ fn change_the_state_on(
 fn add_a_line_under_rules(
     file: ProjectFileName,
     text: &str,
-    rule: ProjectRule,
+    id: &str,
 ) -> Result<ProjectFileTurnOff, TurnOffRefusal> {
     let not_in_block_style = TurnOffRefusal::RulesNotInBlockStyle {
         file: file.as_str(),
-        rule: rule.id(),
+        rule: id.to_string(),
     };
+    // A file that begins with a byte order mark has it before the first key; a file with
+    // Windows line ends keeps them in the line that is written.
+    let bom = text
+        .strip_prefix('\u{feff}')
+        .map_or(0, |_| '\u{feff}'.len_utf8());
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let lines: Vec<(usize, &str)> = line_starts(text)
-        .map(|start| (start, text[start..].split('\n').next().unwrap_or_default()))
+        .map(|start| {
+            let start = if start == 0 { bom } else { start };
+            (start, text[start..].split('\n').next().unwrap_or_default())
+        })
         .collect();
     let has_rules_key = |line: &str| {
         line.starts_with("rules:")
@@ -150,15 +192,15 @@ fn add_a_line_under_rules(
     let found = lines.iter().position(|(_, line)| has_rules_key(line));
     let Some(at) = found else {
         let separator = match text.trim().is_empty() {
-            true => "",
-            false if text.ends_with('\n') => "\n",
-            false => "\n\n",
+            true => String::new(),
+            false if text.ends_with('\n') => eol.to_string(),
+            false => format!("{eol}{eol}"),
         };
         return Ok(ProjectFileTurnOff {
             file,
             creates_the_file: false,
             replaces: TextSpan::new(text.len(), text.len()),
-            text: format!("{separator}rules:\n{INDENT}{}: off\n", rule.id()),
+            text: format!("{separator}rules:{eol}{INDENT}{id}: off{eol}"),
         });
     };
     let (start, line) = lines[at];
@@ -176,8 +218,8 @@ fn add_a_line_under_rules(
     let end_of_line = start + line.len();
     let at_the_end = end_of_line == text.len();
     let (place, new_line) = match at_the_end {
-        true => (end_of_line, format!("\n{indent}{}: off\n", rule.id())),
-        false => (end_of_line + 1, format!("{indent}{}: off\n", rule.id())),
+        true => (end_of_line, format!("{eol}{indent}{id}: off{eol}")),
+        false => (end_of_line + 1, format!("{indent}{id}: off{eol}")),
     };
     Ok(ProjectFileTurnOff {
         file,

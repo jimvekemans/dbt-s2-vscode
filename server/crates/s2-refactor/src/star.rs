@@ -151,7 +151,7 @@ pub(crate) fn find_star_columns(
             let Some(read) = select.inputs.get(*input) else {
                 continue;
             };
-            for name in read_input_columns(world, render, &read.source)? {
+            for name in read_input_columns(world, render, &read.source, 0)? {
                 columns.push(StarColumn {
                     table: read.name.clone(),
                     name,
@@ -162,10 +162,14 @@ pub(crate) fn find_star_columns(
     Ok(columns)
 }
 
+/// A CTE that reads a CTE that reads … is followed this deep; a longer chain is not.
+const MOST_BLOCK_DEPTH: usize = 200;
+
 fn read_input_columns(
     world: &World,
     render: &RenderView,
     source: &InputSource,
+    depth: usize,
 ) -> Result<Vec<String>, Refusal> {
     match source {
         InputSource::Relation(key) => {
@@ -198,7 +202,10 @@ fn read_input_columns(
                 _ => Err(Refusal::StarGuess { relation: shown }),
             }
         }
-        InputSource::Block(id) => read_block_columns(world, render, *id),
+        InputSource::Block(_) if depth >= MOST_BLOCK_DEPTH => Err(Refusal::StarGuess {
+            relation: "this input".to_string(),
+        }),
+        InputSource::Block(id) => read_block_columns(world, render, *id, depth + 1),
         InputSource::Opaque => Err(Refusal::StarGuess {
             relation: "this input".to_string(),
         }),
@@ -209,6 +216,7 @@ fn read_block_columns(
     world: &World,
     render: &RenderView,
     block: BlockId,
+    depth: usize,
 ) -> Result<Vec<String>, Refusal> {
     match render.lineage.shape.block(block) {
         Some(Block::Select(select)) => {
@@ -218,14 +226,19 @@ fn read_block_columns(
                     BlockOutput::Column { name, .. } => names.push(name.clone()),
                     BlockOutput::Star { input, .. } => {
                         let read = select.inputs.get(*input).ok_or(Refusal::NoName)?;
-                        names.extend(read_input_columns(world, render, &read.source)?);
+                        names.extend(read_input_columns(
+                            world,
+                            render,
+                            &read.source,
+                            depth,
+                        )?);
                     }
                 }
             }
             Ok(names)
         }
         Some(Block::SetOperation(operation)) => match operation.branches.first() {
-            Some(first) => read_block_columns(world, render, *first),
+            Some(first) => read_block_columns(world, render, *first, depth + 1),
             None => Err(Refusal::NoName),
         },
         _ => Err(Refusal::StarGuess {

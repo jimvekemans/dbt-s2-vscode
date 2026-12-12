@@ -5,11 +5,11 @@ use s2_catalog::ConversionLevel;
 use s2_sourcemap::{SourceMap, TemplateLocation};
 use s2_sql::TextSpan;
 
-use super::StyleRule;
 use super::file_style::WordCase;
 use super::project_file::StyleSettings;
 use super::sql::Compiled;
 use super::types::RenderTypes;
+use super::{StyleRule, StyleRuleRef};
 
 /// The text in `span` of the compiled SQL replaced by `text`; an empty span is an
 /// insertion.
@@ -66,7 +66,7 @@ pub(crate) struct FixOffer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Candidate {
-    pub rule: StyleRule,
+    pub rule: StyleRuleRef,
     /// What the finding sits on.
     pub shown_at: TextSpan,
     pub what: String,
@@ -96,6 +96,16 @@ pub(crate) struct Find<'a> {
 }
 
 impl Find<'_> {
+    /// The case that function names are written in: the project's, else the file's.
+    pub fn function_words(&self) -> WordCase {
+        self.settings.sql_case.functions.apply_to(self.words)
+    }
+
+    /// The case that type names are written in: the project's, else the file's.
+    pub fn type_words(&self) -> WordCase {
+        self.settings.sql_case.types.apply_to(self.words)
+    }
+
     /// Whether the file writes the compiled text at `span` as it stands, not Jinja: what
     /// Jinja writes can come from the environment, and a finding never quotes it.
     pub fn is_written_in_the_file(&self, span: TextSpan) -> bool {
@@ -107,7 +117,7 @@ impl Find<'_> {
 
 /// Every place of the rule in the compiled SQL.
 pub(crate) fn find_candidates(rule: StyleRule, find: &Find) -> Vec<Candidate> {
-    use super::{casts, decide, structure, wording};
+    use super::{casts, decide, spellings, structure, wording};
     match rule {
         StyleRule::NotEqual => wording::find_not_equal(find),
         StyleRule::AliasAs => wording::find_alias_as(find),
@@ -130,22 +140,39 @@ pub(crate) fn find_candidates(rule: StyleRule, find: &Find) -> Vec<Candidate> {
         | StyleRule::SubqueryToCte
         | StyleRule::FinalCte
         | StyleRule::QualifyColumns => Vec::new(),
+        StyleRule::OuterJoin => spellings::find_outer_join(find),
+        StyleRule::RedundantElseNull => spellings::find_redundant_else_null(find),
+        StyleRule::OrderDirection => spellings::find_order_direction(find),
+        StyleRule::CountStar => spellings::find_count_star(find),
+        StyleRule::KeywordCase => spellings::find_keyword_case(find),
+        StyleRule::IsNullOperator => spellings::find_is_null_operator(find),
     }
 }
 
 /// `text` with the rewrites made; a rewrite that starts inside the one before it is
 /// not made.
 pub(crate) fn apply_rewrites(text: &str, rewrites: &[Rewrite]) -> String {
+    apply_rewrites_noting(text, rewrites).0
+}
+
+/// `text` with the rewrites made, and the rewrites that were not: each starts inside the
+/// one before it.
+pub(crate) fn apply_rewrites_noting(
+    text: &str,
+    rewrites: &[Rewrite],
+) -> (String, Vec<Rewrite>) {
     let rewrites = join_chains(rewrites);
     let mut ordered: Vec<&Rewrite> = rewrites.iter().collect();
     ordered.sort_by_key(|rewrite| (rewrite.span.start, rewrite.span.end));
     let mut written = String::with_capacity(text.len());
     let mut copied = 0;
+    let mut left = Vec::new();
     for rewrite in ordered {
         let (Some(kept), Some(_)) = (
             text.get(copied..rewrite.span.start),
             text.get(rewrite.span.start..rewrite.span.end),
         ) else {
+            left.push(rewrite.clone());
             continue;
         };
         written.push_str(kept);
@@ -153,7 +180,7 @@ pub(crate) fn apply_rewrites(text: &str, rewrites: &[Rewrite]) -> String {
         copied = rewrite.span.end;
     }
     written.push_str(text.get(copied..).unwrap_or_default());
-    written
+    (written, left)
 }
 
 /// The rewrites with the chained ones of one span written as one.

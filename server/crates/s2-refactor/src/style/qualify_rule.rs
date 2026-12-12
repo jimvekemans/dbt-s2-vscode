@@ -11,21 +11,31 @@ use super::place::{
 use super::undo::Introduced;
 use s2_catalog::SchemaLookup;
 
-use crate::qualify::{Reading, read_select};
+use super::options::{QualifyScope, QualifySettings};
+use crate::qualify::{QualifyReading, Reading, read_select};
 use crate::view::ModelView;
 
 pub(crate) fn find_qualify_columns(
     view: &ModelView,
     catalog: &dyn SchemaLookup,
+    settings: QualifySettings,
 ) -> Vec<Place> {
+    let scope = QualifyReading {
+        min_inputs: match settings.scope {
+            QualifyScope::MultiInput => 2,
+            QualifyScope::Always => 1,
+        },
+        order_by: settings.order_by,
+    };
     let blocks = find_jinja_blocks(view.template.as_str());
     let mut places: Vec<Place> = Vec::new();
     for render in &view.renders {
         for select in &render.syntax.selects {
-            if select.inputs < 2 {
+            if select.inputs < scope.min_inputs {
                 continue;
             }
-            let Some(readings) = read_select(view, render, catalog, select.span) else {
+            let Some(readings) = read_select(view, render, catalog, select.span, scope)
+            else {
                 continue;
             };
             for reading in readings {
@@ -48,7 +58,7 @@ fn describe_reading(
     let line_of = |at: TextSpan| view.template.line_column(at.start).line;
     let left = |at: TextSpan, reason: String| Place {
         finding: Finding::NoHint,
-        rule: StyleRule::QualifyColumns,
+        rule: StyleRule::QualifyColumns.into(),
         shown_at: None,
         line: line_of(at),
         what: String::new(),
@@ -64,11 +74,12 @@ fn describe_reading(
             .min_by_key(|block| block.body.len())
     };
     match reading {
-        Reading::ByJinja { call, name } => {
-            left(call, by_a_macro(&name, view.template.as_str(), call))
-        }
+        Reading::ByJinja { call, name } => left(
+            call,
+            by_a_macro(&name, view.template.as_str(), call).to_string(),
+        ),
         Reading::Known { at, name, .. } if let Some(block) = block_of(at) => {
-            left(at, in_a_block(&name, block))
+            left(at, in_a_block(&name, block).to_string())
         }
         Reading::Open { at, input, .. } => {
             left(at, format!("the columns of `{input}` are not all known"))
@@ -79,7 +90,7 @@ fn describe_reading(
         ),
         Reading::Known { at, name, table } => Place {
             finding: Finding::Hint,
-            rule: StyleRule::QualifyColumns,
+            rule: StyleRule::QualifyColumns.into(),
             shown_at: Some(at),
             line: line_of(at),
             what: format!("`{name}` is read from `{table}`: write `{table}.{name}`"),

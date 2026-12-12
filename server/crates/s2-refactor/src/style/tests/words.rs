@@ -5,6 +5,11 @@ use crate::StyleRule::{self, *};
 use crate::style::candidates::{Candidate, Find, apply_rewrites, find_candidates};
 use crate::style::file_style::WordCase;
 use crate::style::house::{Likeness, compare_in_house_form, read_in_house_form};
+use crate::style::options::{
+    AliasAsSettings, AliasStyle, CasePreference, CountStarStyle, ElseNullStyle,
+    JoinKeywordStyle, NotEqualSpelling, NullDefaultFunction, OrderDirectionStyle,
+    OuterJoinStyle, UnionPreference,
+};
 use crate::style::sql::Compiled;
 use crate::{RuleKind, StyleSettings};
 
@@ -42,10 +47,21 @@ fn rewrite(rule: StyleRule, sql: &str) -> String {
 }
 
 fn rewrite_in(rule: StyleRule, sql: &str, words: WordCase) -> String {
-    let candidates = candidates_in(rule, sql, words);
+    rewrite_with(rule, sql, words, &StyleSettings::default())
+}
+
+/// As [`rewrite_in`], with the options of the project.
+fn rewrite_with(
+    rule: StyleRule,
+    sql: &str,
+    words: WordCase,
+    settings: &StyleSettings,
+) -> String {
+    let candidates = candidates_with(rule, sql, words, settings);
     let edits: Vec<_> = candidates
         .iter()
-        .flat_map(|candidate| candidate.fixes[0].edits.clone())
+        .flat_map(|candidate| candidate.fixes.first())
+        .flat_map(|fix| fix.edits.clone())
         .collect();
     let after = apply_rewrites(sql, &edits);
     if !candidates.is_empty() && rule.kind() == RuleKind::Wording {
@@ -56,6 +72,21 @@ fn rewrite_in(rule: StyleRule, sql: &str, words: WordCase) -> String {
         );
     }
     after
+}
+
+fn settings_with(change: impl FnOnce(&mut StyleSettings)) -> StyleSettings {
+    let mut settings = StyleSettings::default();
+    change(&mut settings);
+    settings
+}
+
+/// Nothing is rewritten under these options.
+fn leaves_with(rule: StyleRule, sql: &str, settings: &StyleSettings) {
+    let found = candidates_with(rule, sql, WordCase::Lower, settings);
+    assert!(
+        found.iter().all(|candidate| candidate.fixes.is_empty()),
+        "{sql}: {found:?}"
+    );
 }
 
 /// Nothing is rewritten: no place, or a place with the reason it is not.
@@ -462,5 +493,431 @@ fn the_house_form_keeps_apart_what_is_not_the_same_thing() {
     assert_eq!(
         compare_in_house_form(NotEqual, "select a from", "select a from t"),
         Likeness::Unreadable
+    );
+}
+
+// ---- the options of the wording rules --------------------------------------------------
+
+#[test]
+fn not_equal_rewrites_to_angle_brackets_when_configured() {
+    let settings = settings_with(|s| s.not_equal = NotEqualSpelling::AngleBrackets);
+    assert_eq!(
+        rewrite_with(
+            NotEqual,
+            "select 1 from t where a != b and c!=d and e <> f",
+            WordCase::Lower,
+            &settings
+        ),
+        "select 1 from t where a <> b and c<>d and e <> f"
+    );
+    leaves_with(NotEqual, "select 1 from t where a <> b", &settings);
+    leaves_with(NotEqual, "select '!=' as x from t -- a != b", &settings);
+}
+
+#[test]
+fn alias_as_adds_as_on_columns_and_removes_as_on_tables_independently() {
+    let settings = settings_with(|s| {
+        s.alias_as = AliasAsSettings {
+            columns: AliasStyle::Explicit,
+            tables: AliasStyle::Implicit,
+        }
+    });
+    assert_eq!(
+        rewrite_with(
+            AliasAs,
+            "select c.name customer_name, count(*) as n from customers as c join orders o on o.id = c.id",
+            WordCase::Lower,
+            &settings
+        ),
+        "select c.name as customer_name, count(*) as n from customers c join orders o on o.id = c.id"
+    );
+    let the_other_way = settings_with(|s| {
+        s.alias_as = AliasAsSettings {
+            columns: AliasStyle::Implicit,
+            tables: AliasStyle::Explicit,
+        }
+    });
+    assert_eq!(
+        rewrite_with(
+            AliasAs,
+            "select c.name as customer_name, count(*) n from customers c",
+            WordCase::Lower,
+            &the_other_way
+        ),
+        "select c.name customer_name, count(*) n from customers as c"
+    );
+    let keep = settings_with(|s| {
+        s.alias_as = AliasAsSettings {
+            columns: AliasStyle::Keep,
+            tables: AliasStyle::Keep,
+        }
+    });
+    leaves_with(
+        AliasAs,
+        "select a x, b as y from t u join v as w on 1 = 1",
+        &keep,
+    );
+}
+
+#[test]
+fn alias_as_implicit_leaves_alias_that_would_parse_ambiguously_without_as() {
+    let settings = settings_with(|s| {
+        s.alias_as = AliasAsSettings {
+            columns: AliasStyle::Implicit,
+            tables: AliasStyle::Implicit,
+        }
+    });
+    leaves_with(AliasAs, "select a as end from t", &settings);
+    leaves_with(AliasAs, "select 1 from t as window", &settings);
+    // A comment between the word and the alias would be lost.
+    leaves_with(AliasAs, "select a as /* the name */ b from t", &settings);
+    assert_eq!(
+        rewrite_with(
+            AliasAs,
+            "select a as `end`, b as c from t as `window`",
+            WordCase::Lower,
+            &settings
+        ),
+        "select a `end`, b c from t `window`"
+    );
+}
+
+#[test]
+fn join_type_implicit_rewrites_inner_join_to_bare_join() {
+    let settings = settings_with(|s| s.join_type = JoinKeywordStyle::Implicit);
+    assert_eq!(
+        rewrite_with(
+            JoinType,
+            "select 1 from a inner join b on a.x = b.x INNER JOIN c on c.x = a.x",
+            WordCase::Lower,
+            &settings
+        ),
+        "select 1 from a join b on a.x = b.x JOIN c on c.x = a.x"
+    );
+    for kind in ["left", "left outer", "right", "full outer", "cross"] {
+        leaves_with(
+            JoinType,
+            &format!("select 1 from a {kind} join b on a.x = b.x"),
+            &settings,
+        );
+    }
+    leaves_with(JoinType, "select 1 from a join b on a.x = b.x", &settings);
+}
+
+#[test]
+fn outer_join_rewrites_left_right_and_full_outer_join_in_both_directions() {
+    let implicit = "select 1 from a left join b on 1 = 1 right join c on 1 = 1 full join d on 1 = 1";
+    let explicit = "select 1 from a left outer join b on 1 = 1 right outer join c on 1 = 1 full outer join d on 1 = 1";
+    assert_eq!(
+        rewrite_with(
+            OuterJoin,
+            explicit,
+            WordCase::Lower,
+            &StyleSettings::default()
+        ),
+        implicit
+    );
+    let settings = settings_with(|s| s.outer_join = OuterJoinStyle::Explicit);
+    assert_eq!(
+        rewrite_with(OuterJoin, implicit, WordCase::Lower, &settings),
+        explicit
+    );
+    assert_eq!(
+        rewrite_with(
+            OuterJoin,
+            "SELECT 1 FROM a LEFT JOIN b ON 1 = 1",
+            WordCase::Upper,
+            &settings
+        ),
+        "SELECT 1 FROM a LEFT OUTER JOIN b ON 1 = 1"
+    );
+    leaves_with(OuterJoin, explicit, &settings);
+    leaves_with(OuterJoin, implicit, &StyleSettings::default());
+    for kind in ["inner", "cross", "left semi", "left anti"] {
+        let sql = format!("select 1 from a {kind} join b on 1 = 1");
+        leaves_with(OuterJoin, &sql, &settings);
+        leaves_with(OuterJoin, &sql, &StyleSettings::default());
+    }
+}
+
+#[test]
+fn coalesce_in_ifnull_mode_rewrites_two_arg_calls_and_leaves_three_arg_calls() {
+    let settings = settings_with(|s| s.coalesce = NullDefaultFunction::Ifnull);
+    assert_eq!(
+        rewrite_with(
+            Coalesce,
+            "select coalesce(a, 0), nvl(b, 1), ifnull(c, 2), coalesce(d, e, 3) from t",
+            WordCase::Lower,
+            &settings
+        ),
+        "select ifnull(a, 0), ifnull(b, 1), ifnull(c, 2), coalesce(d, e, 3) from t"
+    );
+    leaves_with(Coalesce, "select coalesce(a, b, c) from t", &settings);
+    let nvl = settings_with(|s| s.coalesce = NullDefaultFunction::Nvl);
+    assert_eq!(
+        rewrite_with(
+            Coalesce,
+            "SELECT COALESCE(a, 0), ifnull(b, 1) FROM t",
+            WordCase::Upper,
+            &nvl
+        ),
+        "SELECT NVL(a, 0), NVL(b, 1) FROM t"
+    );
+}
+
+#[test]
+fn redundant_else_null_removes_else_null_and_proves_on_tree() {
+    assert_eq!(
+        rewrite_with(
+            RedundantElseNull,
+            "select case when a then 1 else null end, case a when 1 then 'x'\n    else NULL\nend, case when b then 2 else 3 end from t",
+            WordCase::Lower,
+            &StyleSettings::default()
+        ),
+        "select case when a then 1 end, case a when 1 then 'x'\n    end, case when b then 2 else 3 end from t"
+    );
+    // Nested, and an `else` that is not `else null`.
+    assert_eq!(
+        rewrite_with(
+            RedundantElseNull,
+            "select case when a then case when b then 1 else null end else null end from t",
+            WordCase::Lower,
+            &StyleSettings::default()
+        ),
+        "select case when a then case when b then 1 end end from t"
+    );
+    leaves_with(
+        RedundantElseNull,
+        "select case when a then 1 else null + 1 end, case when a then 1 end from t",
+        &StyleSettings::default(),
+    );
+    // A comment would be lost with the `else`.
+    leaves_with(
+        RedundantElseNull,
+        "select case when a then 1 else null /* why */ end from t",
+        &StyleSettings::default(),
+    );
+    // The explicit spelling adds it.
+    let explicit = settings_with(|s| s.else_null = ElseNullStyle::Explicit);
+    assert_eq!(
+        rewrite_with(
+            RedundantElseNull,
+            "select case when a then 1 end, case a when 1 then 2 else 3 end from t",
+            WordCase::Lower,
+            &explicit
+        ),
+        "select case when a then 1 else null end, case a when 1 then 2 else 3 end from t"
+    );
+    assert_eq!(
+        rewrite_with(
+            RedundantElseNull,
+            "select case\n           when a then 1\n       end as x\nfrom t",
+            WordCase::Lower,
+            &explicit
+        ),
+        "select case\n           when a then 1\n           else null\n       end as x\nfrom t"
+    );
+    leaves_with(
+        RedundantElseNull,
+        "select case when a then 1 else null end from t",
+        &explicit,
+    );
+}
+
+#[test]
+fn order_direction_removes_or_adds_asc_per_setting_without_touching_desc() {
+    assert_eq!(
+        rewrite_with(
+            OrderDirection,
+            "select row_number() over (partition by a order by b asc) from t order by a ASC, b desc, c",
+            WordCase::Lower,
+            &StyleSettings::default()
+        ),
+        "select row_number() over (partition by a order by b) from t order by a, b desc, c"
+    );
+    let explicit = settings_with(|s| s.order_direction = OrderDirectionStyle::Explicit);
+    assert_eq!(
+        rewrite_with(
+            OrderDirection,
+            "select row_number() over (partition by a order by b) from t order by a, b desc, f(c, d) limit 5",
+            WordCase::Lower,
+            &explicit
+        ),
+        "select row_number() over (partition by a order by b asc) from t order by a asc, b desc, f(c, d) asc limit 5"
+    );
+    assert_eq!(
+        rewrite_with(
+            OrderDirection,
+            "SELECT a FROM t ORDER BY a",
+            WordCase::Upper,
+            &explicit
+        ),
+        "SELECT a FROM t ORDER BY a ASC"
+    );
+    leaves_with(
+        OrderDirection,
+        "select a from t order by a desc, b desc",
+        &StyleSettings::default(),
+    );
+    leaves_with(OrderDirection, "select a from t order by a desc", &explicit);
+    leaves_with(OrderDirection, "select a from t order by a asc", &explicit);
+}
+
+#[test]
+fn count_star_rewrites_between_count_one_and_count_star() {
+    assert_eq!(
+        rewrite_with(
+            CountStar,
+            "select count(1), COUNT( 1 ) over (partition by a), count(*) from t",
+            WordCase::Lower,
+            &StyleSettings::default()
+        ),
+        "select count(*), COUNT( * ) over (partition by a), count(*) from t"
+    );
+    let one = settings_with(|s| s.count_star = CountStarStyle::One);
+    assert_eq!(
+        rewrite_with(
+            CountStar,
+            "select count(*), count(1), count(*) over (partition by a) from t",
+            WordCase::Lower,
+            &one
+        ),
+        "select count(1), count(1), count(1) over (partition by a) from t"
+    );
+    for sql in [
+        "select count(distinct 1), count(a), count(2), sum(1), count(t.*) from t",
+        "select count(1 + 1), s.count(1), count from t",
+    ] {
+        leaves_with(CountStar, sql, &StyleSettings::default());
+        leaves_with(CountStar, sql, &one);
+    }
+}
+
+#[test]
+fn keyword_case_normalizes_sql_keywords_without_touching_strings_or_jinja() {
+    let lower = settings_with(|s| s.sql_case.keywords = CasePreference::Lower);
+    assert_eq!(
+        rewrite_with(
+            KeywordCase,
+            "SELECT DISTINCT a, 'FROM x' AS \"WHERE\", `ORDER` FROM t WHERE b IN (1) AND c IS NOT NULL -- ORDER BY\nORDER BY a DESC LIMIT 5",
+            WordCase::Lower,
+            &lower
+        ),
+        "select distinct a, 'FROM x' as \"WHERE\", `ORDER` from t where b in (1) and c is not null -- ORDER BY\norder by a desc limit 5"
+    );
+    assert_eq!(
+        rewrite_with(
+            KeywordCase,
+            "select a from t Where b = 1 And c Is Null",
+            WordCase::Upper,
+            &lower
+        ),
+        "SELECT a FROM t WHERE b = 1 AND c IS NULL"
+    );
+    // Names that are no keyword, a function that has the name of one, a column behind a
+    // period and an alias after `as` are no keywords.
+    leaves_with(
+        KeywordCase,
+        "select left(a, 1), t.order, count(*) as end_of from t",
+        &lower,
+    );
+    leaves_with(KeywordCase, "select a from t where b = 1", &lower);
+}
+
+#[test]
+fn is_null_operator_finds_equals_null_and_fixes_when_decided() {
+    let sql = "select a from t where a = null or b <> NULL or c != null or null = d";
+    let found = candidates_in(IsNullOperator, sql, WordCase::Lower);
+    assert_eq!(found.len(), 4, "{found:?}");
+    assert!(found.iter().all(|place| place.rule == IsNullOperator));
+    let edits: Vec<_> = found
+        .iter()
+        .flat_map(|candidate| candidate.fixes.first())
+        .flat_map(|fix| fix.edits.clone())
+        .collect();
+    let after = apply_rewrites(sql, &edits);
+    assert_eq!(
+        after,
+        "select a from t where a is null or b is not null or c is not null or null = d"
+    );
+    // The reversed comparison is found and not rewritten.
+    assert!(found[3].fixes.is_empty());
+    assert_eq!(
+        compare_in_house_form(IsNullOperator, sql, &after),
+        Likeness::Same
+    );
+    assert_eq!(
+        candidates_in(
+            IsNullOperator,
+            "select a from t where a is null and b = c",
+            WordCase::Lower
+        ),
+        []
+    );
+}
+
+#[test]
+fn union_distinct_applies_configured_preference_when_set_to_fix() {
+    let sql = "select a from t union select a from u union all select a from v";
+    let none = candidates_in(UnionDistinct, sql, WordCase::Lower);
+    assert_eq!(none.len(), 1);
+    assert_eq!(
+        none[0].fixes.len(),
+        2,
+        "both are offered without a preference"
+    );
+    let all = settings_with(|s| s.union_distinct = Some(UnionPreference::All));
+    let found = candidates_with(UnionDistinct, sql, WordCase::Lower, &all);
+    assert_eq!(found[0].fixes.len(), 1);
+    assert_eq!(
+        apply_rewrites(sql, &found[0].fixes[0].edits),
+        "select a from t union all select a from u union all select a from v"
+    );
+    let distinct =
+        settings_with(|s| s.union_distinct = Some(UnionPreference::Distinct));
+    let found = candidates_with(UnionDistinct, sql, WordCase::Upper, &distinct);
+    assert_eq!(
+        apply_rewrites(sql, &found[0].fixes[0].edits),
+        "select a from t union DISTINCT select a from u union all select a from v"
+    );
+}
+
+#[test]
+fn function_and_type_names_are_written_in_the_case_the_project_chose_not_the_files() {
+    let upper = settings_with(|s| {
+        s.sql_case.functions = CasePreference::Upper;
+        s.sql_case.types = CasePreference::Upper;
+    });
+    assert_eq!(
+        rewrite_with(
+            Coalesce,
+            "select nvl(a, 0), lcase(b) from t",
+            WordCase::Lower,
+            &upper
+        ),
+        "select COALESCE(a, 0), lcase(b) from t"
+    );
+    assert_eq!(
+        rewrite_with(
+            FunctionNames,
+            "select lcase(a) from t",
+            WordCase::Lower,
+            &upper
+        ),
+        "select LOWER(a) from t"
+    );
+    assert_eq!(
+        rewrite_with(
+            TypeNames,
+            "select cast(a as dec(5, 1)) from t",
+            WordCase::Lower,
+            &upper
+        ),
+        "select cast(a as DECIMAL(5, 1)) from t"
+    );
+    // What the project does not set follows the case of the file's words.
+    assert_eq!(
+        rewrite_in(Coalesce, "SELECT NVL(a, 0) FROM t", WordCase::Upper),
+        "SELECT COALESCE(a, 0) FROM t"
     );
 }

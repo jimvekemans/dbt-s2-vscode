@@ -52,6 +52,11 @@ pub struct RunEntry {
     /// The command and its selection, from [`write_kept_command_line`]; the settings and
     /// arguments it ran with are not kept.
     pub command_line: String,
+    /// What a run of the modified nodes selected, as [`crate::ModifiedStep::write_selection`]
+    /// gave it, without the state flags (`--state`, `--defer`): they name a folder of the
+    /// user's, and are not kept. None for the commands of one model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
     /// From [`crate::write_run_summary`].
     pub summary: String,
     pub ended: DateTime<FixedOffset>,
@@ -66,17 +71,28 @@ pub fn write_kept_command_line(command: DbtCommand, model: Option<&str>) -> Stri
     }
 }
 
+/// `dbt build --select a b c`, or `dbt clone --select +a --exclude a`.
+pub fn write_modified_command_line(command: DbtCommand, selection: &str) -> String {
+    format!("dbt {} --select {selection}", command.verb())
+}
+
 impl RunEntry {
     pub fn new(
         command: DbtCommand,
         model: Option<String>,
+        selection: Option<String>,
         summary: String,
         ended: DateTime<FixedOffset>,
     ) -> RunEntry {
         RunEntry {
             command,
-            command_line: write_kept_command_line(command, model.as_deref()),
+            command_line: write_entry_command_line(
+                command,
+                model.as_deref(),
+                &selection,
+            ),
             model,
+            selection,
             summary,
             ended,
         }
@@ -96,9 +112,20 @@ impl RunEntry {
     }
 }
 
+fn write_entry_command_line(
+    command: DbtCommand,
+    model: Option<&str>,
+    selection: &Option<String>,
+) -> String {
+    match selection {
+        Some(selection) => write_modified_command_line(command, selection),
+        None => write_kept_command_line(command, model),
+    }
+}
+
 /// Newest first; empty when there is no list yet or it cannot be read. The command line
-/// of an entry is made again from its command and model: an older list kept the whole
-/// line.
+/// of an entry is made again from its command, model and selection: an older list kept
+/// the whole line, and none had a selection.
 pub fn read_runs(path: &Path) -> Vec<RunEntry> {
     let runs: Vec<RunEntry> = std::fs::read_to_string(path)
         .ok()
@@ -106,7 +133,11 @@ pub fn read_runs(path: &Path) -> Vec<RunEntry> {
         .unwrap_or_default();
     runs.into_iter()
         .map(|run| RunEntry {
-            command_line: write_kept_command_line(run.command, run.model.as_deref()),
+            command_line: write_entry_command_line(
+                run.command,
+                run.model.as_deref(),
+                &run.selection,
+            ),
             ..run
         })
         .collect()

@@ -43,7 +43,7 @@ fn removal(template: &str, at: TextSpan, prefix: &str, line: u64) -> Place {
     let removed = expand_removal(template, at);
     Place {
         finding: Finding::Hint,
-        rule: StyleRule::CommentRemove,
+        rule: StyleRule::CommentRemove.into(),
         shown_at: Some(at),
         line,
         what: describe(prefix),

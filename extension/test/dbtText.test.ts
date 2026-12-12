@@ -5,6 +5,9 @@ import {
   DBT_COMMANDS,
   RunLock,
   alreadyRunning,
+  isModifiedKind,
+  runActions,
+  runSteps,
   chooseDbtProgram,
   exitCodeOf,
   readBuildArgs,
@@ -163,4 +166,29 @@ test("the question and its button are the golden's, for any target", () => {
 
 test("dbtS2.dbt.buildArgs says that a target of the workspace asks first", () => {
   assert.match(manifest().contributes.configuration.properties["dbtS2.dbt.buildArgs"].markdownDescription, /`--target` .* asks before the first dbt command/);
+});
+
+test("the steps of the modified nodes run in order, and the build is skipped when the clone fails", async () => {
+  const ran: string[] = [];
+  const runner = (codes: Record<string, number>) => async (step: string) => {
+    ran.push(step);
+    return codes[step];
+  };
+  assert.deepEqual(await runSteps(["clone", "build"], runner({ clone: 0, build: 0 })), [0, 0]);
+  assert.deepEqual(ran, ["clone", "build"]);
+  ran.length = 0;
+  assert.deepEqual(await runSteps(["clone", "build"], runner({ clone: 1, build: 0 })), [1]);
+  assert.deepEqual(ran, ["clone"], "no build after a clone that failed");
+  ran.length = 0;
+  assert.deepEqual(await runSteps(["clone", "build"], runner({ clone: 130, build: 0 })), [130]);
+  ran.length = 0;
+  assert.deepEqual(await runSteps(["build"], runner({ build: 1 })), [1]);
+  assert.deepEqual(await runSteps([], runner({})), []);
+});
+
+test("a run of the modified nodes offers Show Problems only", () => {
+  assert.equal(isModifiedKind("modifiedClone"), true);
+  assert.equal(isModifiedKind("buildModel"), false);
+  assert.deepEqual(runActions("modifiedBuild"), ["Show Problems"]);
+  assert.deepEqual(runActions("runModel"), ["Run Again", "Show Problems"]);
 });

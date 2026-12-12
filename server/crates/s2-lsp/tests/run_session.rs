@@ -32,6 +32,10 @@ const TESTS: &[Test] = &[
         a_save_adds_changed_since_and_clears_the_problems,
     ),
     (
+        "a_change_that_is_no_save_adds_changed_since_and_clears_the_problems_too",
+        a_change_that_is_no_save_adds_changed_since_and_clears_the_problems_too,
+    ),
+    (
         "a_newer_run_replaces_the_outcome_of_the_models_it_includes",
         a_newer_run_replaces_the_outcome_of_the_models_it_includes,
     ),
@@ -43,6 +47,14 @@ const TESTS: &[Test] = &[
     (
         "the_command_line_comes_from_the_server",
         the_command_line_comes_from_the_server,
+    ),
+    (
+        "the_modified_nodes_and_their_commands_come_from_the_server",
+        the_modified_nodes_and_their_commands_come_from_the_server,
+    ),
+    (
+        "a_modified_row_carries_the_last_run_without_its_file_being_open",
+        a_modified_row_carries_the_last_run_without_its_file_being_open,
     ),
     (
         "a_refusal_in_a_macros_output_is_placed_on_the_macro_call",
@@ -489,6 +501,31 @@ fn a_save_adds_changed_since_and_clears_the_problems() {
     client.shutdown();
 }
 
+fn a_change_that_is_no_save_adds_changed_since_and_clears_the_problems_too() {
+    let mut client = Client::start("watched", json!({}));
+    let ended = "2026-12-06T13:02:00Z";
+    client.end_run("runModel", "broken_orders", "refused", ended);
+    assert_eq!(client.problems(BROKEN).unwrap().len(), 1);
+    // A checkout, another editor or `dbt-s2 style --out`: the client only says the file
+    // changed on disk.
+    let uri = client.uri(BROKEN);
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 2}]}),
+    );
+    // Answered in order: once the lenses are, the change was read.
+    let time = clock(ended);
+    assert_eq!(
+        client.lenses(BROKEN),
+        vec![
+            "Build".to_string(),
+            format!("failed · {time} · changed since")
+        ]
+    );
+    assert_eq!(client.problems(BROKEN).unwrap(), Vec::<String>::new());
+    client.shutdown();
+}
+
 fn a_newer_run_replaces_the_outcome_of_the_models_it_includes() {
     let mut client = Client::start("newer", json!({}));
     client.end_run(
@@ -655,6 +692,222 @@ fn the_command_line_comes_from_the_server() {
             client.request("dbtS2/dbtCommand", json!({"command": command, "uri": uri}));
         assert_eq!(line["arguments"][2], shown);
     }
+    client.shutdown();
+}
+
+fn the_modified_nodes_and_their_commands_come_from_the_server() {
+    let mut client = Client::start("modified", json!({}));
+    let reply = client.request(
+        "dbtS2/modifiedNodes",
+        json!({"files": [
+            {"path": "macros/count_shared_columns.sql", "status": "modified",
+             "lines": [{"start": 3, "end": 3}]},
+            {"path": STAGING_YAML, "status": "modified",
+             "lines": [{"start": 5, "end": 5}]},
+            {"path": "models/marts/gone.sql", "status": "deleted"},
+            {"path": "dbt_project.yml", "status": "modified"},
+            {"path": "README.md", "status": "modified"},
+        ]}),
+    );
+    let rows: Vec<String> = reply["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            format!(
+                "{} {} [{}] {} {}",
+                row["kind"].as_str().unwrap(),
+                row["name"].as_str().unwrap(),
+                row["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|reason| reason.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                row["file"].as_str().unwrap(),
+                row["buildable"]
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "model stg_orders [properties] models/staging/stg_orders.sql true",
+            "model payment_columns [macro count_shared_columns] \
+             models/marts/payment_columns.sql true",
+            "model gone [deleted] models/marts/gone.sql false",
+        ]
+    );
+    assert_eq!(reply["notes"][0]["file"], "dbt_project.yml");
+    assert_eq!(reply["otherFiles"], json!(["README.md"]));
+    assert_eq!(reply["inChain"], json!([]));
+
+    // The sources file is every source table's file: only the table with a changed line.
+    let sources = client.request(
+        "dbtS2/modifiedNodes",
+        json!({"files": [
+            {"path": "models/sources.yml", "status": "modified",
+             "lines": [{"start": 21, "end": 22}]},
+        ]}),
+    );
+    let shown: Vec<String> = sources["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| format!("{} {}", row["name"].as_str().unwrap(), row["reasons"]))
+        .collect();
+    assert_eq!(shown, [r#"shop.raw_orders ["properties"]"#]);
+
+    // A path of the request is a place of the project, not anywhere on the machine.
+    for path in [
+        "/etc/hostname",
+        "macros/../../outside.sql",
+        "../outside.yml",
+    ] {
+        let refused = client.request_error(
+            "dbtS2/modifiedNodes",
+            json!({"files": [{"path": path, "status": "modified",
+                              "lines": [{"start": 1, "end": 1}]}]}),
+        );
+        assert!(
+            refused.contains("not a place inside the project"),
+            "{refused}"
+        );
+    }
+    let refused = client.request_error(
+        "dbtS2/modifiedNodes",
+        json!({"files": [{"path": "models/new.sql", "status": "renamed",
+                          "oldPath": "/etc/hostname"}]}),
+    );
+    assert!(
+        refused.contains("not a place inside the project"),
+        "{refused}"
+    );
+
+    let plain = client.request(
+        "dbtS2/modifiedCommand",
+        json!({"scope": "all", "mode": "none", "verb": "build",
+               "selection": ["stg_orders", "payment_columns"]}),
+    );
+    assert_eq!(plain["project"], "live_shop");
+    assert_eq!(
+        plain["steps"][0]["commandLine"],
+        "dbt build --select stg_orders payment_columns"
+    );
+    assert_eq!(plain["steps"][0]["command"], "modifiedBuild");
+    assert_eq!(plain["steps"][0]["selection"], "stg_orders payment_columns");
+
+    let refused = client.request_error(
+        "dbtS2/modifiedCommand",
+        json!({"scope": "chain", "mode": "none", "verb": "build", "statePath": "state"}),
+    );
+    assert!(refused.contains("no manifest.json in state"), "{refused}");
+    let refused = client.request_error(
+        "dbtS2/modifiedCommand",
+        json!({"scope": "one", "mode": "clone", "verb": "run",
+               "selection": ["stg_orders"], "statePath": "state"}),
+    );
+    assert!(refused.contains("no manifest.json in state"), "{refused}");
+
+    std::fs::create_dir_all(client.root.join("state")).unwrap();
+    std::fs::write(client.root.join("state/manifest.json"), "{}").unwrap();
+    let cloned = client.request(
+        "dbtS2/modifiedCommand",
+        json!({"scope": "one", "mode": "clone", "verb": "run",
+               "selection": ["stg_orders"], "statePath": "state",
+               "buildArgs": ["--target", "dev"]}),
+    );
+    assert_eq!(
+        cloned["steps"][0]["commandLine"],
+        "dbt clone --select 1+stg_orders --exclude stg_orders --state state --target dev"
+    );
+    assert_eq!(
+        cloned["steps"][1]["commandLine"],
+        "dbt run --select stg_orders --target dev"
+    );
+    assert_eq!(
+        cloned["steps"][0]["selection"],
+        "1+stg_orders --exclude stg_orders"
+    );
+    let chain = client.request(
+        "dbtS2/modifiedCommand",
+        json!({"scope": "chain", "mode": "defer", "verb": "test", "statePath": "state"}),
+    );
+    assert_eq!(
+        chain["steps"][0]["commandLine"],
+        "dbt test --select state:modified+,+state:modified --defer --state state"
+    );
+    // A clone of the chain names its members, each with its direct parents.
+    let cloned_chain = client.request(
+        "dbtS2/modifiedCommand",
+        json!({"scope": "chain", "mode": "clone", "verb": "build",
+               "selection": ["stg_orders", "stg_customers"], "statePath": "state"}),
+    );
+    assert_eq!(
+        cloned_chain["steps"][0]["commandLine"],
+        "dbt clone --select 1+stg_orders 1+stg_customers --exclude state:modified+,+state:modified --state state"
+    );
+    assert_eq!(
+        cloned_chain["steps"][1]["commandLine"],
+        "dbt build --select state:modified+,+state:modified --state state"
+    );
+    client.shutdown();
+}
+
+/// The row of the Modified tab says what the lens of the model's file says, from the same
+/// record of runs, and no document is open: the client never sent `didOpen`.
+fn a_modified_row_carries_the_last_run_without_its_file_being_open() {
+    let mut client = Client::start("modified-last-run", json!({}));
+    let rows = |client: &mut Client| {
+        client.request(
+            "dbtS2/modifiedNodes",
+            json!({"files": [
+                {"path": BROKEN, "status": "modified", "lines": [{"start": 1, "end": 1}]},
+                {"path": AFTER, "status": "modified", "lines": [{"start": 1, "end": 1}]},
+                {"path": STAGING, "status": "modified", "lines": [{"start": 1, "end": 1}]},
+            ]}),
+        )
+    };
+    let before = rows(&mut client);
+    let before = before["rows"].as_array().unwrap();
+    assert_eq!(before.len(), 3);
+    for row in before {
+        assert!(
+            row.get("lastRun").is_none(),
+            "a node that never ran has no lastRun: {row}"
+        );
+    }
+
+    let ended = "2026-12-06T13:02:00Z";
+    client.end_run("runModel", "broken_orders", "refused", ended);
+    let time = clock(ended);
+    let after = rows(&mut client);
+    let last_run = |name: &str| {
+        after["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("no row {name}: {after}"))
+            .get("lastRun")
+            .map(|text| text.as_str().unwrap().to_string())
+    };
+    assert_eq!(last_run("broken_orders"), Some(format!("failed · {time}")));
+    assert_eq!(
+        last_run("after_broken"),
+        Some(format!("skipped: broken_orders failed · {time}"))
+    );
+    assert_eq!(
+        last_run("stg_orders"),
+        None,
+        "stg_orders was not in the run"
+    );
+
+    // The lens is the same text: the row cannot disagree with it.
+    assert_eq!(client.lenses(BROKEN)[1], last_run("broken_orders").unwrap(),);
+    assert_eq!(client.lenses(AFTER)[1], last_run("after_broken").unwrap());
+
     client.shutdown();
 }
 

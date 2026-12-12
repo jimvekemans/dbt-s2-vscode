@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -82,11 +82,12 @@ use crate::live::{
     spawn_meta_worker,
 };
 use crate::locks::lock;
+use crate::modified::{gather_project_facts, prepare_modified_nodes};
 use crate::navigate::{
     describe_column_at, find_definitions, find_references, find_spot,
 };
 use crate::no_lineage::{describe_project_not_ready, find_no_lineage};
-use crate::paths::path_from_uri;
+use crate::paths::{is_below_project, path_from_uri, read_project_text};
 use crate::plan::{PlanJob, PlanOf, prepare_cancelled_plan};
 use crate::preview::{
     CancelToken, ConnectionSlot, KeptResults, KeptSlot, LiveCommand, PREVIEW_OFFLINE,
@@ -105,8 +106,9 @@ use crate::protocol::{
     CompiledSqlParams, ConnectionPhase, DbtCommandParams, DbtRunEndedParams,
     DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
     FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
-    MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams, NoLineage,
-    NoLineageReason, PlaceholderInfo, PlannedEdit, PreviewParams, ProjectFileStarter,
+    MapDirection, MapRangeParams, MappedRanges, ModifiedCommandParams, ModifiedKind,
+    ModifiedNodesParams, NeighbourhoodParams, NoLineage, NoLineageReason,
+    PlaceholderInfo, PlannedEdit, PreviewParams, ProjectFileStarter,
     RefactorFileParams, RuleExplanation, RulesOptions, SettingChangesNothing,
     ShowRulesResult, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
     TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, TurnOffRuleParams,
@@ -229,6 +231,11 @@ struct State {
     waiting_plans: Vec<(Instant, PlanJob)>,
     /// The rules in force the worker read last; `None` until it has.
     rules: Option<Box<crate::style::RulesShown>>,
+    /// The files outside the project that the client was asked to watch, for the style
+    /// files that `extends` reads.
+    style_watches: Vec<PathBuf>,
+    /// How many times the client was asked to watch them.
+    style_watch_requests: u32,
 }
 
 #[derive(Default)]
@@ -445,6 +452,8 @@ pub fn run(
         checks: CheckState::default(),
         waiting_plans: Vec::new(),
         rules: None,
+        style_watches: Vec::new(),
+        style_watch_requests: 0,
         published_versions: BTreeMap::new(),
         macros_before_project: OnceLock::new(),
         routines: RoutineCache::default(),
@@ -655,6 +664,9 @@ fn handle_message(
                 return false;
             }
             if let Some(files) = gather_changed_files(&note) {
+                if note.method == DidChangeWatchedFiles::METHOD {
+                    mark_changed_on_disk(connection, state, &files);
+                }
                 let (style_files, files): (Vec<_>, Vec<_>) = files
                     .into_iter()
                     .partition(|file| is_project_style_file(state, file));
@@ -679,19 +691,135 @@ fn handle_message(
     false
 }
 
-/// The project's `dbt_s2.yml`, next to its `dbt_project.yml`: no model reads it, so a
-/// save of it does not read the project again.
+/// A file changed on disk without being saved in this editor (a checkout, another
+/// editor, `dbt-s2 style --out`): what a run said about it is out of date like after a
+/// save.
+fn mark_changed_on_disk(
+    connection: &Connection,
+    state: &mut State,
+    files: &[std::path::PathBuf],
+) {
+    let mut marked = false;
+    for file in files {
+        let uri = crate::paths::uri_from_path(file);
+        if state.dbt.mark_saved(&uri) {
+            republish_diagnostics(connection, state, &uri);
+            marked = true;
+        }
+    }
+    if marked {
+        refresh_code_lenses(connection, state);
+    }
+}
+
+/// The project's `dbt_s2.yml`, next to its `dbt_project.yml`, or a file that its
+/// `extends` (or the settings') reads: no model reads it, so a save of it does not read
+/// the project again.
 fn is_project_style_file(state: &State, file: &std::path::Path) -> bool {
     let named = file.file_name().is_some_and(|name| {
         s2_refactor::ProjectFileName::ALL
             .iter()
             .any(|known| name == known.as_str())
     });
-    named
+    let is_the_project_file = named
         && state
             .analysis
             .as_ref()
-            .is_none_or(|analysis| file.parent() == Some(analysis.root.as_path()))
+            .is_none_or(|analysis| file.parent() == Some(analysis.root.as_path()));
+    is_the_project_file || is_extended_style_file(state, file)
+}
+
+/// A file that the rules in force read or looked for through `extends`. The paths the
+/// rules hold are those of the files themselves, so the folder of the changed file is
+/// read the same way before they are compared; the file may be gone.
+fn is_extended_style_file(state: &State, file: &std::path::Path) -> bool {
+    let Some(shown) = state.rules.as_deref() else {
+        return false;
+    };
+    let watched = shown.in_force.watched_files();
+    // Most projects extend nothing: then no changed file is looked up on disk here.
+    if watched.is_empty() {
+        return false;
+    }
+    let there = file
+        .parent()
+        .and_then(|folder| folder.canonicalize().ok())
+        .zip(file.file_name())
+        .map(|(folder, name)| folder.join(name));
+    watched
+        .iter()
+        .any(|path| path == file || there.as_ref().is_some_and(|there| there == path))
+}
+
+/// The files `extends` reads that lie outside the project's folder are watched by
+/// the client, when the client takes watchers after the start: the project's own
+/// folder is watched from the start. Asked again only when they change.
+fn ask_to_watch_style_files(connection: &Connection, state: &mut State) {
+    if state.refreshes.file_watching != Refresh::Supported {
+        return;
+    }
+    let Some(shown) = state.rules.as_deref() else {
+        return;
+    };
+    let inside = [Some(state.root.clone()), state.root.canonicalize().ok()];
+    let mut outside: Vec<PathBuf> = shown
+        .in_force
+        .watched_files()
+        .iter()
+        .filter(|path| !inside.iter().flatten().any(|root| path.starts_with(root)))
+        .cloned()
+        .collect();
+    outside.sort();
+    outside.dedup();
+    if outside == state.style_watches {
+        return;
+    }
+    const METHOD: &str = "workspace/didChangeWatchedFiles";
+    let before = state.style_watch_requests;
+    if !state.style_watches.is_empty() {
+        let id = format!("dbt-s2-style-files-{before}");
+        state.requests_sent += 1;
+        send(
+            connection,
+            Request::new(
+                RequestId::from(format!("dbt-s2-unwatch-{}", state.requests_sent)),
+                "client/unregisterCapability".to_string(),
+                serde_json::json!({"unregisterations": [{"id": id, "method": METHOD}]}),
+            ),
+        );
+    }
+    state.style_watch_requests += 1;
+    if !outside.is_empty() {
+        let watchers: Vec<Value> = outside
+            .iter()
+            .filter_map(|path| {
+                let folder = path.parent()?;
+                let name = path.file_name()?.to_str()?;
+                Some(serde_json::json!({
+                    "globPattern": {
+                        "baseUri": crate::paths::uri_from_path(folder),
+                        "pattern": name,
+                    },
+                    "kind": 7,
+                }))
+            })
+            .collect();
+        let id = format!("dbt-s2-style-files-{}", state.style_watch_requests);
+        state.requests_sent += 1;
+        send(
+            connection,
+            Request::new(
+                RequestId::from(format!("dbt-s2-watch-{}", state.requests_sent)),
+                "client/registerCapability".to_string(),
+                serde_json::json!({"registrations": [{
+                    "id": id,
+                    "method": METHOD,
+                    "registerOptions": {"watchers": watchers},
+                }]}),
+            ),
+        );
+    }
+    state.style_watches = outside;
 }
 
 /// Where the fallback target's models live comes from these two files.
@@ -739,8 +867,7 @@ fn route_live_request(
     let command = match request.method.as_str() {
         method::CONNECTION_TARGET => {
             let target = describe_connection_target(status);
-            let value = serde_json::to_value(target).unwrap_or_default();
-            return Some(Response::new_ok(id, value));
+            return Some(respond_with(id, target));
         }
         method::GO_LIVE => {
             let s2_engine::ConnectionStatus::Ready(details) = status else {
@@ -1295,10 +1422,7 @@ fn end_dbt_run(
         republish_diagnostics(connection, state, &uri);
     }
     refresh_code_lenses(connection, state);
-    Response::new_ok(
-        request.id,
-        serde_json::to_value(ended.ended).unwrap_or_default(),
-    )
+    respond_with(request.id, ended.ended)
 }
 
 fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
@@ -1366,6 +1490,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
                 );
             }
             state.rules = Some(shown);
+            ask_to_watch_style_files(connection, state);
         }
         WorkerEvent::Published {
             analysis,
@@ -1584,6 +1709,16 @@ fn dispatch(
                 .and_then(reply);
         }
         method::DBT_RUNS => return reply(state.dbt.list_runs()),
+        method::MODIFIED_COMMAND => {
+            let params: ModifiedCommandParams = parse(request)?;
+            return state
+                .dbt
+                .compose_modified(state.analysis.as_ref(), params)
+                .map_err(|error| {
+                    Refusal::Plain(ErrorCode::InvalidParams, error.to_string())
+                })
+                .and_then(reply);
+        }
         _ => {}
     }
     match request.method.as_str() {
@@ -1739,6 +1874,33 @@ fn dispatch(
             reply(mapped)
         }
         method::COVERAGE => reply(prepare_coverage(analysis)),
+        method::MODIFIED_NODES => {
+            let params: ModifiedNodesParams = parse(request)?;
+            let mut named = params
+                .files
+                .iter()
+                .flat_map(|file| [Some(&file.path), file.old_path.as_ref()])
+                .flatten();
+            if let Some(outside) = named.find(|path| !is_below_project(Path::new(path)))
+            {
+                return Err(Refusal::Plain(
+                    ErrorCode::InvalidParams,
+                    format!("{outside:?} is not a place inside the project"),
+                ));
+            }
+            let facts = gather_project_facts(analysis);
+            let read = |path: &Path| read_project_text(&analysis.root, path);
+            let mut found = prepare_modified_nodes(&facts, &params.files, &read);
+            for row in found
+                .rows
+                .iter_mut()
+                .filter(|row| row.kind == ModifiedKind::Model && row.buildable)
+            {
+                let uri = crate::paths::uri_from_path(&analysis.root.join(&row.file));
+                row.last_run = state.dbt.outcome_text(&uri);
+            }
+            reply(found)
+        }
         method::CHUNK_PLAN => {
             let params: ChunkPlanParams = parse(request)?;
             let view = prepare_view(state, analysis, &params.uri);
@@ -1782,6 +1944,20 @@ fn dispatch(
 
 /// What the rule does, ending with its state in the project and who says so.
 fn explain_rule(name: &str, rules: Option<&crate::style::RulesShown>) -> Answer {
+    if let Some(shown) = rules
+        && let Ok(id) = s2_refactor::CustomRuleId::parse(name)
+        && let Some(rule) = shown.in_force.custom_rule(&id)
+    {
+        let ending = s2_refactor::describe_custom_rule_in_force(
+            &shown.in_force,
+            &id,
+            &shown.project,
+        );
+        return reply(RuleExplanation {
+            rule: id.to_string(),
+            text: format!("{}\n\n{ending}", rule.explain().trim_end()),
+        });
+    }
     let explained = match s2_refactor::ProjectRule::parse(name) {
         Some(ProjectRule::Check(rule)) => Some(s2_lint::explain_rule(rule).to_string()),
         Some(ProjectRule::Style(rule)) => Some(s2_refactor::explain_style_rule(rule)),
@@ -1801,10 +1977,19 @@ fn explain_rule(name: &str, rules: Option<&crate::style::RulesShown>) -> Answer 
             text,
         });
     }
-    let known: Vec<&str> = Rule::ALL
+    let defined = rules
+        .into_iter()
+        .flat_map(|shown| shown.in_force.custom_rules())
+        .map(|rule| rule.id().to_string());
+    let known: Vec<String> = Rule::ALL
         .iter()
-        .map(|rule| rule.id())
-        .chain(s2_refactor::StyleRule::ALL.iter().map(|rule| rule.id()))
+        .map(|rule| rule.id().to_string())
+        .chain(
+            s2_refactor::StyleRule::ALL
+                .iter()
+                .map(|rule| rule.id().to_string()),
+        )
+        .chain(defined)
         .collect();
     let message = format!("unknown rule {name:?}; the rules are: {}", known.join(", "));
     Err(Refusal::Plain(ErrorCode::InvalidParams, message))
@@ -1813,16 +1998,44 @@ fn explain_rule(name: &str, rules: Option<&crate::style::RulesShown>) -> Answer 
 /// The edit of the project file that turns the rule off, against the saved text.
 fn turn_off_rule(state: &State, name: &str) -> Answer {
     let shown = rules_read(state)?;
-    let Some(rule) = s2_refactor::ProjectRule::parse(name) else {
-        let known = s2_refactor::ProjectRule::ids().join(", ");
-        let message = format!("unknown rule {name:?}; the rules are: {known}");
-        return Err(Refusal::Plain(ErrorCode::InvalidParams, message));
-    };
+    let defined = s2_refactor::CustomRuleId::parse(name)
+        .ok()
+        .filter(|id| shown.in_force.custom_rule(id).is_some());
     let read = s2_refactor::read_project_file_in(&state.root);
-    let planned = s2_refactor::plan_turn_off(&read, &shown.in_force, rule).map_err(
-        |refusal| Refusal::Plain(ErrorCode::InvalidParams, refusal.to_string()),
-    )?;
+    let planned = match (s2_refactor::ProjectRule::parse(name), &defined) {
+        (Some(rule), _) => s2_refactor::plan_turn_off(&read, &shown.in_force, rule),
+        (None, Some(id)) => {
+            s2_refactor::plan_turn_off_custom(&read, &shown.in_force, id)
+        }
+        (None, None) => {
+            let known = s2_refactor::ProjectRule::ids()
+                .into_iter()
+                .chain(
+                    shown
+                        .in_force
+                        .custom_rules()
+                        .iter()
+                        .map(|rule| rule.id().to_string()),
+                )
+                .collect::<Vec<String>>()
+                .join(", ");
+            let message = format!("unknown rule {name:?}; the rules are: {known}");
+            return Err(Refusal::Plain(ErrorCode::InvalidParams, message));
+        }
+    }
+    .map_err(|refusal| Refusal::Plain(ErrorCode::InvalidParams, refusal.to_string()))?;
     let path = state.root.join(planned.file.as_str());
+    // The edit is made on the text on screen, and its range is of the saved text: with
+    // another text open the range would cut the wrong lines.
+    if !planned.creates_the_file && has_unsaved_changes(state, &path, &read.text) {
+        return Err(Refusal::Plain(
+            ErrorCode::InvalidParams,
+            format!(
+                "{} has changes that are not saved. Save it, then turn the rule off.",
+                planned.file.as_str()
+            ),
+        ));
+    }
     let range = crate::analysis::range_of(&SqlText::new(&read.text), planned.replaces);
     reply(TurnOffRuleResult {
         creates_the_file: planned.creates_the_file,
@@ -1831,6 +2044,15 @@ fn turn_off_rule(state: &State, name: &str) -> Answer {
             range,
             new_text: planned.text,
         },
+    })
+}
+
+/// Whether the file is open in the editor with a text other than `saved` (the editor
+/// does not hold a byte order mark).
+fn has_unsaved_changes(state: &State, path: &Path, saved: &str) -> bool {
+    let saved = saved.strip_prefix('\u{feff}').unwrap_or(saved);
+    state.documents.gather_open().any(|(uri, document)| {
+        path_from_uri(uri).is_some_and(|open| open == path) && document.text != saved
     })
 }
 
@@ -2117,7 +2339,7 @@ fn find_model_to_plan(state: &State, uri: &str) -> Result<PlanOf, Refused> {
     }
     let Some(node) = analysis.node_of_file(&path).cloned() else {
         return Err(Box::new(|id| {
-            let message = "not a model of this project".to_string();
+            let message = "This is not a model of this project.".to_string();
             Response::new_err(id, ErrorCode::RequestFailed as i32, message)
         }));
     };
@@ -2446,7 +2668,7 @@ fn prepare_scratch_job(
 
 /// The answer with `value` as its result; an internal error when it cannot be written
 /// as JSON.
-fn respond_with(id: RequestId, value: impl Serialize) -> Response {
+pub(crate) fn respond_with(id: RequestId, value: impl Serialize) -> Response {
     match serde_json::to_value(value) {
         Ok(value) => Response::new_ok(id, value),
         Err(error) => {
@@ -2583,7 +2805,7 @@ fn start_check(
     let Some(node) = analysis.node_of_file(&path).cloned() else {
         return failed(
             ErrorCode::RequestFailed,
-            "not a model of this project".to_string(),
+            "This is not a model of this project.".to_string(),
         );
     };
     let analysis = analysis.clone();
@@ -2920,10 +3142,7 @@ fn answer_cancelled(connection: &Connection, state: &State, waiting: WaitingPrev
     let response = match prepare_job(state, &waiting) {
         Some(job) => {
             let result = prepare_cancelled_before_start(&job, &target);
-            Response::new_ok(
-                waiting.id,
-                serde_json::to_value(result).unwrap_or_default(),
-            )
+            respond_with(waiting.id, result)
         }
         None => Response::new_err(
             waiting.id,
@@ -2972,8 +3191,7 @@ fn answer_cancelled_plans(connection: &Connection, state: &mut State) {
     for (_, job) in cancelled {
         state.running.remove(&job.id);
         let result = prepare_cancelled_plan(&job, &target);
-        let value = serde_json::to_value(result).unwrap_or_default();
-        send(connection, Response::new_ok(job.id, value));
+        send(connection, respond_with(job.id, result));
     }
 }
 
@@ -3693,14 +3911,14 @@ fn answer_routine_places(state: &State, request: &Request) -> Option<Answer> {
             line: position.line,
             character: position.character,
         })?;
-    let routines = state.routines.gather(&state.root, &state.documents);
+    let gather_routines = || state.routines.gather(&state.root, &state.documents);
     let found = find_routine_places(&PlacesAsk {
         text: &text,
         uri: &uri,
         offset,
         root: &state.root,
         documents: &state.documents,
-        routines: &routines,
+        routines: &gather_routines,
         with_declaration,
     })?;
     Some(reply(found))
@@ -4031,9 +4249,17 @@ fn read_refactor_ask(
                 .as_deref()
                 .and_then(|shown| shown.in_force.project_file_name())
                 .map_or(s2_refactor::PROJECT_FILE_NAME, |name| name.as_str());
-            fixes.extend(prepare_explain_actions(&params.context.diagnostics));
-            let turn_offs =
-                prepare_turn_off_actions(&params.context.diagnostics, project_file);
+            let in_force = state.rules.as_deref().map(|shown| &shown.in_force);
+            fixes.extend(prepare_explain_actions(
+                &params.context.diagnostics,
+                in_force,
+            ));
+            let turn_offs = prepare_turn_off_actions(
+                &params.context.diagnostics,
+                uri.as_str(),
+                project_file,
+                in_force,
+            );
             RefactorAsk::CodeActions {
                 params,
                 fixes,
@@ -4130,7 +4356,7 @@ fn answer_without_project(id: RequestId, ask: RefactorAsk, why: String) -> Respo
             fixes, turn_offs, ..
         } => {
             let all: Vec<_> = fixes.into_iter().chain(turn_offs).collect();
-            Response::new_ok(id, serde_json::to_value(all).unwrap_or_default())
+            respond_with(id, all)
         }
     }
 }

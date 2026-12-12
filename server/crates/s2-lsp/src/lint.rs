@@ -19,7 +19,7 @@ use s2_lint::{
     describe_explain_action,
 };
 use s2_project::{NodeId, NodeKind, ProjectNode, ProjectSnapshot};
-use s2_refactor::StyleRule;
+use s2_refactor::{RulesInForce, StyleRule, StyleRuleRef};
 
 use crate::analysis::ProjectIndex;
 use crate::protocol::{ChunkPlanInputView, ChunkPlanView, command};
@@ -395,23 +395,34 @@ pub fn prepare_chunk_lens(
 }
 
 /// One action per finding among the diagnostics: open its rule's explanation.
-pub fn prepare_explain_actions(diagnostics: &[Diagnostic]) -> Vec<CodeActionOrCommand> {
-    find_rules_of(diagnostics)
+pub fn prepare_explain_actions(
+    diagnostics: &[Diagnostic],
+    rules: Option<&RulesInForce>,
+) -> Vec<CodeActionOrCommand> {
+    find_rules_of(diagnostics, rules)
         .map(|(diagnostic, id, title)| {
-            prepare_rule_action(diagnostic, title, command::EXPLAIN_RULE, vec![id])
+            prepare_rule_action(diagnostic, title, command::EXPLAIN_RULE, vec![&id])
         })
         .collect()
 }
 
-/// Two actions per finding, the last of the light bulb: turn its rule off for the project
-/// (its file, `project_file` as it is read, `dbt_s2.yml` when there is none) or in the
-/// workspace's settings.
+/// Two actions per rule found, the last of the light bulb: turn the rule off for the
+/// project (its file, `project_file` as it is read, `dbt_s2.yml` when there is none) or
+/// in the workspace's settings. Findings of one rule give one pair. The command is
+/// given the file that has the findings, so it is the project of that file that is
+/// changed.
 pub fn prepare_turn_off_actions(
     diagnostics: &[Diagnostic],
+    uri: &str,
     project_file: &str,
+    rules: Option<&RulesInForce>,
 ) -> Vec<CodeActionOrCommand> {
     let mut actions = Vec::new();
-    for (diagnostic, id, _) in find_rules_of(diagnostics) {
+    let mut offered = BTreeSet::new();
+    for (diagnostic, id, _) in find_rules_of(diagnostics, rules) {
+        if !offered.insert(id.clone()) {
+            continue;
+        }
         let places = [
             (
                 format!("Turn off {id} for this project ({project_file})"),
@@ -427,7 +438,7 @@ pub fn prepare_turn_off_actions(
                 diagnostic,
                 title,
                 command::TURN_OFF_RULE,
-                vec![id, place],
+                vec![&id, place, uri],
             ));
         }
     }
@@ -435,24 +446,35 @@ pub fn prepare_turn_off_actions(
 }
 
 /// The findings of a rule among the diagnostics, with the rule's id and the title of its
-/// explanation.
-fn find_rules_of(
-    diagnostics: &[Diagnostic],
-) -> impl Iterator<Item = (&Diagnostic, &'static str, String)> {
+/// explanation: a check, a built-in style rule, or a rule the project defines (a code
+/// that is the name of no rule of the rules in force, like `style-file`, is none).
+fn find_rules_of<'a>(
+    diagnostics: &'a [Diagnostic],
+    rules: Option<&'a RulesInForce>,
+) -> impl Iterator<Item = (&'a Diagnostic, String, String)> {
     diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.source.as_deref() == Some(SOURCE))
-        .filter_map(|diagnostic| {
+        .filter_map(move |diagnostic| {
             let NumberOrString::String(code) = diagnostic.code.as_ref()? else {
                 return None;
             };
             match Rule::ALL.into_iter().find(|rule| rule.id() == code) {
-                Some(rule) => {
-                    Some((diagnostic, rule.id(), describe_explain_action(rule)))
-                }
+                Some(rule) => Some((
+                    diagnostic,
+                    rule.id().to_string(),
+                    describe_explain_action(rule),
+                )),
                 None => {
-                    let rule = StyleRule::parse(code)?;
-                    Some((diagnostic, rule.id(), rule.describe_explain_action()))
+                    let rule = StyleRuleRef::parse(code)?;
+                    if let StyleRuleRef::Custom(id) = &rule {
+                        rules?.custom_rule(id)?;
+                    }
+                    Some((
+                        diagnostic,
+                        rule.id().to_string(),
+                        rule.describe_explain_action(),
+                    ))
                 }
             }
         })
@@ -480,4 +502,62 @@ fn prepare_rule_action(
         }),
         ..CodeAction::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finding_of(rule: &str, line: u32) -> Diagnostic {
+        Diagnostic {
+            range: Range::new(Position::new(line, 0), Position::new(line, 3)),
+            code: Some(NumberOrString::String(rule.to_string())),
+            source: Some(SOURCE.to_string()),
+            message: "found".to_string(),
+            ..Diagnostic::default()
+        }
+    }
+
+    fn titles_and_arguments(actions: &[CodeActionOrCommand]) -> Vec<(String, String)> {
+        actions
+            .iter()
+            .map(|action| match action {
+                CodeActionOrCommand::CodeAction(found) => {
+                    let command = found.command.as_ref().unwrap();
+                    (
+                        found.title.clone(),
+                        serde_json::to_string(&command.arguments).unwrap(),
+                    )
+                }
+                CodeActionOrCommand::Command(found) => {
+                    (found.title.clone(), String::new())
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn two_findings_of_one_rule_offer_turning_it_off_once_for_the_file_they_are_in() {
+        let rule = Rule::ALL[0].id();
+        let findings = [finding_of(rule, 1), finding_of(rule, 5)];
+        let actions = prepare_turn_off_actions(
+            &findings,
+            "file:///shop/models/a.sql",
+            "dbt_s2.yml",
+            None,
+        );
+        assert_eq!(
+            titles_and_arguments(&actions),
+            [
+                (
+                    format!("Turn off {rule} for this project (dbt_s2.yml)"),
+                    format!(r#"["{rule}","projectFile","file:///shop/models/a.sql"]"#)
+                ),
+                (
+                    format!("Turn off {rule} in this workspace's settings"),
+                    format!(r#"["{rule}","workspace","file:///shop/models/a.sql"]"#)
+                ),
+            ]
+        );
+    }
 }

@@ -15,6 +15,7 @@ use s2_refactor::{
 };
 use s2_sql::{LineColumn, SqlText};
 
+use crate::atomic::write_atomically;
 use crate::cli::{Cli, RenameArgs, WarehouseColumnsArg};
 use crate::diagnose::find_relative_path;
 use crate::source::{
@@ -124,14 +125,15 @@ fn write_changes(
     check_targets(root, changes, &texts)?;
     let mut done = Written::default();
     for (file, text, written) in &texts {
-        if let Err(error) = std::fs::write(root.join(file), written) {
+        if let Err(error) = write_atomically(&root.join(file), written) {
             let cause = format!("cannot write {}: {error}", file.display());
             return Err(done.put_back(root, cause));
         }
         done.edited.push((file.clone(), text.clone()));
     }
     for new_file in &changes.new_files {
-        if let Err(error) = std::fs::write(root.join(&new_file.path), &new_file.text) {
+        if let Err(error) = write_atomically(&root.join(&new_file.path), &new_file.text)
+        {
             let cause = format!("cannot write {}: {error}", new_file.path.display());
             return Err(done.put_back(root, cause));
         }
@@ -206,7 +208,7 @@ impl Written {
             }
         }
         for (file, text) in self.edited.into_iter().rev() {
-            if std::fs::write(root.join(&file), text).is_err() {
+            if write_atomically(&root.join(&file), &text).is_err() {
                 kept.push(file);
             }
         }
@@ -273,6 +275,63 @@ mod tests {
              new text: models/gone.sql"
         );
         assert_eq!(read("models/a.sql"), "older a");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_written_keeps_its_text_and_the_one_written_before_is_put_back()
+     {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir()
+            .join(format!("dbt-s2-rename-fails-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::create_dir_all(root.join("closed")).unwrap();
+        std::fs::write(root.join("models/a.sql"), "select 1\n").unwrap();
+        std::fs::write(root.join("closed/b.sql"), "select 2\n").unwrap();
+        let mut changes =
+            ChangeSet::new("a rename".to_string(), s2_refactor::Proof::SameResult);
+        for (file, old) in [("models/a.sql", "1"), ("closed/b.sql", "2")] {
+            changes.edits.push(s2_refactor::Edit {
+                file: PathBuf::from(file),
+                span: s2_sql::TextSpan::new(7, 8),
+                at: LineColumn { line: 1, column: 8 },
+                old: old.to_string(),
+                text: "3".to_string(),
+                reason: None,
+            });
+        }
+        // The file can be opened for writing, but the folder takes no new file.
+        std::fs::set_permissions(
+            root.join("closed"),
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        let binds_this_user = std::fs::write(root.join("closed/probe"), "").is_err();
+        let files = EditorFiles::new(&root, Vec::new(), None);
+        let outcome = write_changes(&files, &root, &changes);
+        std::fs::set_permissions(
+            root.join("closed"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        if !binds_this_user {
+            return;
+        }
+        let said = outcome.unwrap_err().to_string();
+        assert!(said.contains("nothing is changed"), "{said}");
+        assert_eq!(
+            read("models/a.sql"),
+            "select 1\n",
+            "the first file was put back"
+        );
+        assert_eq!(
+            read("closed/b.sql"),
+            "select 2\n",
+            "the second was never changed"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

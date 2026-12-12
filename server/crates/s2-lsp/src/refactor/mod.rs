@@ -129,10 +129,7 @@ pub(crate) struct RefactorOutcome {
 
 impl RefactorOutcome {
     fn answer(id: RequestId, value: impl Serialize) -> RefactorOutcome {
-        RefactorOutcome::of(Response::new_ok(
-            id,
-            serde_json::to_value(value).unwrap_or_default(),
-        ))
+        RefactorOutcome::of(crate::server::respond_with(id, value))
     }
 
     fn refuse(id: RequestId, refusal: &Refusal) -> RefactorOutcome {

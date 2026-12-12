@@ -496,7 +496,7 @@ fn the_editor_and_the_command_line_name_the_same_state_and_place_for_every_rule(
             })
         })
         .collect();
-    assert_eq!(in_the_editor.len(), 34, "{shown}");
+    assert_eq!(in_the_editor.len(), 40, "{shown}");
     let (project, cache) = prepare_shop("agree");
     let ran = run_in("rules", &project, &cache, &["--format", "json"]);
     let output: Value = serde_json::from_str(&ran.stdout).unwrap();
@@ -517,4 +517,190 @@ fn the_editor_and_the_command_line_name_the_same_state_and_place_for_every_rule(
     let mut on_the_command_line = on_the_command_line;
     on_the_command_line.sort();
     assert_eq!(in_the_editor, on_the_command_line);
+}
+
+#[test]
+fn a_problem_in_an_extended_file_has_the_same_place_in_the_json_of_rules_lint_and_style()
+ {
+    let (project, cache) = prepare_copy("lint_vault", "extended-problem");
+    std::fs::write(project.join("dbt_s2.yml"), "extends:\n  - ./team.yml\n").unwrap();
+    std::fs::write(project.join("team.yml"), "rules:\n  alias-ass: on\n").unwrap();
+    for command in ["rules", "lint", "style"] {
+        let ran = run_in(command, &project, &cache, &["--format", "json"]);
+        let output: Value = serde_json::from_str(&ran.stdout)
+            .unwrap_or_else(|error| panic!("{command}: {error}: {}", ran.stdout));
+        let problems = output["problems"].as_array().unwrap();
+        let [problem] = problems.as_slice() else {
+            panic!("{command}: {problems:?}");
+        };
+        assert_eq!(problem["place"], "extended_file", "{command}: {problem}");
+        assert_eq!(
+            problem["file"], "extended file 1, line 2",
+            "{command}: not the file that extends, {problem}"
+        );
+        assert!(
+            problem["message"].as_str().unwrap().contains("alias-ass"),
+            "{command}: {problem}"
+        );
+    }
+    // Without a settings file the problem is still the extended file's.
+    let ran = run_in(
+        "rules",
+        &project,
+        &cache,
+        &["--format", "json", "--settings", "none"],
+    );
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(output["problems"][0]["file"], "extended file 1, line 2");
+}
+
+/// A project that extends a preset, defines rules and renames, and a workspace that
+/// turns one of its rules off and changes one of its options.
+fn prepare_house(name: &str) -> (PathBuf, PathBuf) {
+    let (project, cache) = prepare_copy("style_vault", name);
+    std::fs::write(
+        project.join("dbt_s2.yml"),
+        "extends:
+  - dbt-labs
+style:
+  function_renames:
+    - from: substr
+      to: substring
+  custom_rules:
+    - id: prefer-coalesce
+      summary: \"write `coalesce` for `ifnull`\"
+      match: \"ifnull($a, $b)\"
+      replace: \"coalesce($a, $b)\"
+      because: \"one spelling of the null default\"
+    - id: no-now
+      summary: \"models do not read the clock\"
+      match: \"now()\"
+      because: \"a model that reads the clock is not repeatable\"
+",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("models/marts/probe.sql"),
+        "select o.order_id, ifnull(o.amount, 0) as amount, substr(o.status, 1, 2) as s\nfrom {{ ref('stg_orders') }} as o\nwhere o.status != 'x'\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join(".vscode")).unwrap();
+    std::fs::write(
+        project.join(".vscode/settings.json"),
+        "{\"dbtS2.rules\": {\"no-now\": \"off\"}, \"dbtS2.style.notEqual\": \"<>\"}\n",
+    )
+    .unwrap();
+    (project, cache)
+}
+
+#[test]
+fn cli_style_and_rules_report_custom_rules_presets_and_expanded_values_in_text_and_json()
+ {
+    let (project, cache) = prepare_house("house");
+    // `dbt-s2 rules`, as text: the rules the project defines, the packs in force.
+    let ran = run_in("rules", &project, &cache, &[]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    for wanted in [
+        "Rules the project defines",
+        "prefer-coalesce",
+        "function-rename-substr-to-substring",
+        "no-now",
+        "Style packs",
+        "the dbt-labs preset",
+    ] {
+        assert!(ran.stdout.contains(wanted), "{wanted}: {}", ran.stdout);
+    }
+    // As JSON: the workspace's settings win over the file, for a custom rule and for an
+    // option the preset sets; the preset is said to be in force.
+    let ran = run_in("rules", &project, &cache, &["--format", "json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    let custom = output["custom_rules"].as_array().unwrap();
+    let ids: Vec<&str> = custom
+        .iter()
+        .map(|rule| rule["rule"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "function-rename-substr-to-substring",
+            "prefer-coalesce",
+            "no-now"
+        ]
+    );
+    let no_now = &custom[2];
+    assert_eq!(no_now["state"], "off");
+    assert_eq!(no_now["named_by"]["place"], "workspace_settings");
+    // Where the rule is defined is not where its state is said.
+    assert_eq!(no_now["defined_in"]["place"], "project_file");
+    for rule in custom {
+        assert_eq!(rule["defined_in"]["place"], "project_file", "{rule}");
+    }
+    assert_eq!(no_now["mode"], "decide");
+    assert_eq!(no_now["replace"], Value::Null);
+    let coalesce = &custom[1];
+    assert_eq!(coalesce["state"], "on");
+    assert_eq!(coalesce["match"], "ifnull($a, $b)");
+    assert_eq!(coalesce["replace"], "coalesce($a, $b)");
+    let value = |name: &str| {
+        output["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|value| value["value"] == name)
+            .unwrap_or_else(|| panic!("no value {name}: {}", ran.stdout))
+            .clone()
+    };
+    assert_eq!(value("not_equal")["in_force"], "`<>`");
+    assert_eq!(
+        value("not_equal")["named_by"]["place"],
+        "workspace_settings"
+    );
+    assert_eq!(value("sql_case")["named_by"]["place"], "preset");
+    assert_eq!(
+        output["extends"],
+        serde_json::json!([
+            {"scope": "project_file", "entry": "dbt-labs", "kind": "preset"}
+        ])
+    );
+    // `dbt-s2 style`, as text: what the project's rules wrote is a section of its own.
+    let ran = run_in("style", &project, &cache, &["--check"]);
+    assert_eq!(ran.code, 1, "a model would change: {}", ran.stderr);
+    assert!(
+        ran.stdout.contains("    project  "),
+        "the model's line: {}",
+        ran.stdout
+    );
+    let section = ran
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("By project-defined rules: "))
+        .unwrap_or_else(|| panic!("no section: {}", ran.stdout));
+    assert!(section.contains("prefer-coalesce"), "{section}");
+    assert!(
+        section.contains("function-rename-substr-to-substring 1"),
+        "{section}"
+    );
+    // As JSON: the same, apart from the rules the built-in ones wrote.
+    let ran = run_in("style", &project, &cache, &["--format", "json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    let project_defined = &output["totals"]["places_by_project_rules"];
+    assert_eq!(project_defined["function-rename-substr-to-substring"], 1);
+    assert!(project_defined["prefer-coalesce"].as_u64().unwrap() >= 1);
+    assert!(project_defined.get("no-now").is_none(), "{project_defined}");
+    let probe = output["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["path"].as_str().unwrap().ends_with("probe.sql"))
+        .unwrap();
+    assert_eq!(
+        probe["changed_by_project_rules"]["function-rename-substr-to-substring"],
+        1
+    );
+    assert_eq!(
+        probe["changed"]["not-equal"], 1,
+        "the option of the workspace"
+    );
 }

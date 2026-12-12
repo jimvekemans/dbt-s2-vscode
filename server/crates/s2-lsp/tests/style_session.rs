@@ -111,8 +111,20 @@ const TESTS: &[Test] = &[
         a_setting_that_a_more_specific_place_overrules_is_said_once,
     ),
     (
+        "a_turn_off_is_refused_while_the_open_project_file_differs_from_the_saved_one",
+        a_turn_off_is_refused_while_the_open_project_file_differs_from_the_saved_one,
+    ),
+    (
         "turn_off_for_this_project_writes_one_line_and_keeps_the_rest",
         turn_off_for_this_project_writes_one_line_and_keeps_the_rest,
+    ),
+    (
+        "lsp_publishes_diagnostics_quick_fixes_and_explain_for_custom_rules",
+        lsp_publishes_diagnostics_quick_fixes_and_explain_for_custom_rules,
+    ),
+    (
+        "lsp_reloads_rules_when_an_extended_yaml_file_changes",
+        lsp_reloads_rules_when_an_extended_yaml_file_changes,
     ),
 ];
 
@@ -267,6 +279,8 @@ struct Client {
     responses: Vec<Response>,
     /// How many times the server asked for the lenses again.
     lens_refreshes: usize,
+    /// What the server asked the client to watch, one entry for each registration.
+    registrations: Vec<Value>,
     server: Option<JoinHandle<()>>,
 }
 
@@ -346,6 +360,7 @@ impl Client {
             notifications: Vec::new(),
             responses: Vec::new(),
             lens_refreshes: 0,
+            registrations: Vec::new(),
             server: Some(server),
         };
         let mut initialization = json!({
@@ -359,7 +374,10 @@ impl Client {
         client.request(
             "initialize",
             json!({"processId": null, "rootUri": null,
-                   "capabilities": {"workspace": {"codeLens": {"refreshSupport": true}}},
+                   "capabilities": {"workspace": {
+                       "codeLens": {"refreshSupport": true},
+                       "didChangeWatchedFiles": {"dynamicRegistration": true,
+                                                 "relativePatternSupport": true}}},
                    "initializationOptions": initialization}),
         );
         client.notify("initialized", json!({}));
@@ -392,6 +410,9 @@ impl Client {
             Message::Request(request) => {
                 if request.method == "workspace/codeLens/refresh" {
                     self.lens_refreshes += 1;
+                }
+                if request.method == "client/registerCapability" {
+                    self.registrations.push(request.params.clone());
                 }
                 let response = Response::new_ok(request.id.clone(), Value::Null);
                 self.send(response.into());
@@ -863,8 +884,22 @@ fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb() {
     assert_eq!(
         turn_offs,
         [
-            ("dbtS2.turnOffRule", &json!(["coalesce", "projectFile"])),
-            ("dbtS2.turnOffRule", &json!(["coalesce", "workspace"])),
+            (
+                "dbtS2.turnOffRule",
+                &json!([
+                    "coalesce",
+                    "projectFile",
+                    client.uri("models/marts/customer_orders.sql")
+                ])
+            ),
+            (
+                "dbtS2.turnOffRule",
+                &json!([
+                    "coalesce",
+                    "workspace",
+                    client.uri("models/marts/customer_orders.sql")
+                ])
+            ),
         ],
         "after the fixes and Explain, in this order"
     );
@@ -1518,6 +1553,43 @@ fn turn_off_for_this_project_writes_one_line_and_keeps_the_rest() {
     client.shutdown();
 }
 
+fn a_turn_off_is_refused_while_the_open_project_file_differs_from_the_saved_one() {
+    let saved = "rules:\n  alias-as: on\n";
+    let mut client = Client::start_with_options(
+        "turn_off_unsaved",
+        &[("dbt_s2.yml", saved)],
+        json!({}),
+    );
+    let uri = client.uri("dbt_s2.yml");
+    client.open("dbt_s2.yml");
+    // Open and as saved: the edit is planned, and is made on this text.
+    let (before, after) = apply_turn_off(&mut client, "coalesce");
+    assert_eq!(after, "rules:\n  coalesce: off\n  alias-as: on\n");
+    assert_eq!(before, saved);
+    // The same file with a line typed above `rules:` and not saved: the lines of the
+    // plan are those of the saved text, so nothing is planned.
+    let typed = format!("# a line typed, not saved\n{saved}");
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": uri, "version": 2},
+               "contentChanges": [{"text": typed}]}),
+    );
+    let error = client
+        .try_request("dbtS2/turnOffRule", json!({"rule": "coalesce"}))
+        .unwrap_err();
+    assert!(error.message.contains("not saved"), "{}", error.message);
+    assert_eq!(client.text("dbt_s2.yml"), saved, "the file was not touched");
+    // Saved: the file and the text on screen are the same again.
+    std::fs::write(client.root.join("dbt_s2.yml"), &typed).unwrap();
+    let answer = client.request("dbtS2/turnOffRule", json!({"rule": "coalesce"}));
+    assert_eq!(answer["edit"]["newText"], "  coalesce: off\n");
+    // A byte order mark is no difference: the editor does not hold it.
+    let with_mark = format!("\u{feff}{typed}");
+    std::fs::write(client.root.join("dbt_s2.yml"), with_mark).unwrap();
+    client.request("dbtS2/turnOffRule", json!({"rule": "coalesce"}));
+    client.shutdown();
+}
+
 /// The sentences of `dbtS2/settingChangesNothing` told so far.
 fn said_that_nothing_changes(client: &Client) -> Vec<String> {
     client
@@ -1580,4 +1652,248 @@ fn explain_ends_with_the_state_and_its_place() {
         assert!(text.ends_with(&format!("\n\n{ending}")), "{rule}: {text}");
     }
     client.shutdown();
+}
+
+/// A model with a call that one rule of the project rewrites, one that another only
+/// finds, and one that a rule of the project would find but the model allows.
+const PROBE_MODEL: &str = "models/marts/probe.sql";
+const PROBE_TEXT: &str = "select o.order_id, ifnull(o.amount, 0) as amount, now() as loaded_at\nfrom {{ ref('stg_orders') }} as o\n";
+const PROBE_RULES: &str = "style:
+  custom_rules:
+    - id: prefer-coalesce
+      summary: \"write `coalesce` for `ifnull`\"
+      match: \"ifnull($a, $b)\"
+      replace: \"coalesce($a, $b)\"
+      because: \"one spelling of the null default\"
+    - id: no-now
+      summary: \"models do not read the clock\"
+      match: \"now()\"
+      because: \"a model that reads the clock is not repeatable\"
+";
+
+fn lsp_publishes_diagnostics_quick_fixes_and_explain_for_custom_rules() {
+    let mut client = Client::start(
+        "custom_rules",
+        &[("dbt_s2.yml", PROBE_RULES), (PROBE_MODEL, PROBE_TEXT)],
+        json!({}),
+    );
+    client.open(PROBE_MODEL);
+    let found = client.wait_for_diagnostics(PROBE_MODEL, |found| {
+        found.iter().any(|d| has_code(d, "no-now"))
+    });
+    // A rule that rewrites is a hint where it applies; one that only finds is for the
+    // author to decide.
+    let rewrites = found
+        .iter()
+        .find(|d| has_code(d, "prefer-coalesce"))
+        .expect("the rule that rewrites");
+    let finds = found
+        .iter()
+        .find(|d| has_code(d, "no-now"))
+        .expect("the rule that finds");
+    assert_eq!(rewrites["severity"], 4, "{rewrites}");
+    assert_eq!(finds["severity"], 3, "{finds}");
+    assert_eq!(rewrites["source"], "dbt S2");
+    assert!(
+        finds["message"].as_str().unwrap().contains("clock"),
+        "{finds}"
+    );
+    // The light bulb: the fix, then the explanation, then the two ways to turn it off.
+    let actions = client.code_actions(
+        PROBE_MODEL,
+        &rewrites["range"],
+        json!({"diagnostics": [rewrites]}),
+    );
+    let shown = titles(&actions);
+    assert!(
+        shown.iter().any(|title| title.starts_with("Fix: ")),
+        "{shown:?}"
+    );
+    for wanted in [
+        "Explain prefer-coalesce",
+        "Turn off prefer-coalesce for this project (dbt_s2.yml)",
+        "Turn off prefer-coalesce in this workspace's settings",
+    ] {
+        assert!(shown.iter().any(|title| title == wanted), "{shown:?}");
+    }
+    // The rule that only finds offers its own proven rewrite or nothing, never a
+    // fix of the whole file; it can still be explained and turned off.
+    let actions = client.code_actions(
+        PROBE_MODEL,
+        &finds["range"],
+        json!({"diagnostics": [finds]}),
+    );
+    let shown = titles(&actions);
+    assert!(
+        shown.iter().any(|title| title == "Explain no-now"),
+        "{shown:?}"
+    );
+    // What the project file says about a rule that is its own.
+    let explained =
+        client.request("dbtS2/explainRule", json!({"rule": "prefer-coalesce"}));
+    assert_eq!(explained["rule"], "prefer-coalesce");
+    let text = explained["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("prefer-coalesce (rule of this project)"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("`prefer-coalesce` is on, as the project defines it: no place names its state."),
+        "{text}"
+    );
+    let refused = client
+        .try_request("dbtS2/explainRule", json!({"rule": "no-such-rule"}))
+        .unwrap_err();
+    assert!(
+        refused.message.contains("prefer-coalesce")
+            && refused.message.contains("no-now"),
+        "the rules of the project are named: {}",
+        refused.message
+    );
+    // Turn off writes `off` under `rules:` for it, and the finding goes.
+    let (before, after) = apply_turn_off(&mut client, "no-now");
+    assert_eq!(after, format!("{before}\nrules:\n  no-now: off\n"));
+    std::fs::write(client.root.join("dbt_s2.yml"), &after).unwrap();
+    let uri = client.uri("dbt_s2.yml");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 2}]}),
+    );
+    client.wait_for_diagnostics(PROBE_MODEL, |found| {
+        !found.iter().any(|d| has_code(d, "no-now"))
+            && found.iter().any(|d| has_code(d, "prefer-coalesce"))
+    });
+    // Refactor File applies the rule that rewrites, and reports it apart.
+    let answer = client.refactor_file(PROBE_MODEL);
+    assert_eq!(answer["outcome"], "changes", "{answer}");
+    let report = answer["report"].as_str().unwrap();
+    assert!(report.contains("By project-defined rules"), "{report}");
+    assert!(report.contains("prefer-coalesce"), "{report}");
+    // A model that allows a rule is left alone by it.
+    let allowing = format!(
+        "{{{{ config(meta={{'dbt_s2': {{'allow': ['prefer-coalesce']}}}}) }}}}\n{PROBE_TEXT}"
+    );
+    client.shutdown();
+    let mut client = Client::start(
+        "custom_rules_allowed",
+        &[("dbt_s2.yml", PROBE_RULES), (PROBE_MODEL, &allowing)],
+        json!({}),
+    );
+    client.open(PROBE_MODEL);
+    let found = client.wait_for_diagnostics(PROBE_MODEL, |found| {
+        found.iter().any(|d| has_code(d, "no-now"))
+    });
+    assert!(
+        !found.iter().any(|d| has_code(d, "prefer-coalesce")),
+        "{found:?}"
+    );
+    client.shutdown();
+}
+
+fn lsp_reloads_rules_when_an_extended_yaml_file_changes() {
+    // The repository holds the project and a folder beside it: `.git` makes the
+    // boundary, and the extended file stands outside the project's own folder.
+    let mut client = Client::start(
+        "extends_reload",
+        &[
+            ("../.git/HEAD", "ref: refs/heads/main\n"),
+            ("../shared/team.yml", "rules:\n  join-type: off\n"),
+            ("dbt_s2.yml", "extends:\n  - ../shared/team.yml\n"),
+        ],
+        json!({}),
+    );
+    let shared = client.root.parent().unwrap().join("shared");
+    let team = shared.join("team.yml");
+    let team_uri = format!("file://{}", team.display());
+    // The client is asked to watch the file, which the project's own watcher cannot see.
+    let watched = client.registrations.concat_registered_watchers();
+    assert!(
+        watched.iter().any(|watcher| {
+            watcher["globPattern"]["pattern"] == "team.yml"
+                && watcher["globPattern"]["baseUri"]
+                    == format!("file://{}", shared.canonicalize().unwrap().display())
+        }),
+        "{:?}",
+        client.registrations
+    );
+    client.open(CUSTOMER_ORDERS);
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        !found.iter().any(|d| has_code(d, "join-type"))
+            && found.iter().any(|d| has_code(d, "alias-as"))
+    });
+    let change = |client: &mut Client, kind: u32| {
+        client.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [{"uri": team_uri, "type": kind}]}),
+        );
+    };
+    let seen = client.notifications.len();
+    // A change of the extended file applies without a restart.
+    std::fs::write(&team, "rules:\n  alias-as: off\n").unwrap();
+    change(&mut client, 2);
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        found.iter().any(|d| has_code(d, "join-type"))
+            && !found.iter().any(|d| has_code(d, "alias-as"))
+    });
+    assert!(!was_read_again(&client, seen), "nothing is compiled again");
+    // A file that is gone is a problem on the `extends` line of the file that names it,
+    // and the rules are those of the rest.
+    std::fs::remove_file(&team).unwrap();
+    change(&mut client, 3);
+    let problems = client.wait_for_diagnostics("dbt_s2.yml", |found| !found.is_empty());
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(has_code(&problems[0], "style-file"), "{problems:?}");
+    assert_eq!(problems[0]["range"]["start"]["line"], 1, "{problems:?}");
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        found.iter().any(|d| has_code(d, "join-type"))
+            && found.iter().any(|d| has_code(d, "alias-as"))
+    });
+    // Created again, it is in force again, and the problem is gone.
+    std::fs::write(&team, "rules:\n  join-type: off\n").unwrap();
+    change(&mut client, 1);
+    client.wait_for_diagnostics("dbt_s2.yml", |found| found.is_empty());
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        !found.iter().any(|d| has_code(d, "join-type"))
+            && found.iter().any(|d| has_code(d, "alias-as"))
+    });
+    // A mistake inside it is shown on the line that extends it, with the file's name.
+    std::fs::write(&team, "rules:\n  join-type: maybe\n").unwrap();
+    change(&mut client, 2);
+    let problems = client.wait_for_diagnostics("dbt_s2.yml", |found| !found.is_empty());
+    assert_eq!(problems[0]["range"]["start"]["line"], 1, "{problems:?}");
+    assert!(
+        problems[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("team.yml"),
+        "{problems:?}"
+    );
+    client.shutdown();
+}
+
+trait Registered {
+    fn concat_registered_watchers(&self) -> Vec<Value>;
+}
+
+impl Registered for Vec<Value> {
+    /// The watchers of every registration of `workspace/didChangeWatchedFiles`.
+    fn concat_registered_watchers(&self) -> Vec<Value> {
+        self.iter()
+            .flat_map(|params| {
+                params["registrations"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter(|registration| {
+                registration["method"] == "workspace/didChangeWatchedFiles"
+            })
+            .flat_map(|registration| {
+                registration["registerOptions"]["watchers"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
 }

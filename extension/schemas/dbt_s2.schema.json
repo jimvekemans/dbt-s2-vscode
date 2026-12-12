@@ -5,6 +5,13 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "extends": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The style packs to start from: `singlestore`, `dbt-labs`, `ansi-sql`, `minimal`, or the path of a YAML file. The same as `dbtS2.style.extends` in the settings. A relative path stays inside the repository."
+    },
     "rules": {
       "description": "The state of a check or a style rule: on, off, or fix for a rule to decide that has one fix.",
       "type": [
@@ -104,7 +111,82 @@
           ]
         },
         "type-names": {
-          "description": "`dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`",
+          "description": "`dec` and `real` in a cast, and `fixed` and `numeric` after `:>`, are written `decimal` and `double`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "outer-join": {
+          "description": "`left join` is written as the project spells outer joins: with or without `outer`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "redundant-else-null": {
+          "description": "`else null` of a `case` is left out",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "order-direction": {
+          "description": "`asc` in an `order by` is written as the project spells it: left out or written",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "count-star": {
+          "description": "`count(1)` and `count(*)` are written as the project spells them",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "keyword-case": {
+          "description": "SQL keywords are written in the case the project chooses",
           "oneOf": [
             {
               "enum": [
@@ -303,13 +385,30 @@
             }
           ]
         },
+        "is-null-operator": {
+          "description": "`x = null` and `x != null` are never true: `is null` is meant",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
         "union-distinct": {
           "description": "`union` with neither `all` nor `distinct`",
           "oneOf": [
             {
               "enum": [
                 "on",
-                "off"
+                "off",
+                "fix"
               ]
             },
             {
@@ -528,6 +627,24 @@
             }
           ]
         }
+      },
+      "patternProperties": {
+        "^[a-z]([a-z0-9]|-[a-z0-9])*$": {
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ],
+          "description": "The state of a rule that the project defines under `style.custom_rules` (or `function_renames`)."
+        }
       }
     },
     "style": {
@@ -575,6 +692,34 @@
                 }
               },
               "additionalProperties": false
+            },
+            "order": {
+              "type": "string",
+              "enum": [
+                "first_use",
+                "alphabetical",
+                "sources_first"
+              ],
+              "description": "The order of the imports at the top: `first_use` (the default), `alphabetical` or `sources_first`."
+            },
+            "cte_names": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string",
+                  "description": "The name of the CTE of a `ref`, with `{model}` (`{model}` by default)."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "The name of the CTE of a `source`, with `{table}` and `{source}` (`{table}` by default)."
+                }
+              },
+              "additionalProperties": false,
+              "description": "The names of the import CTEs."
+            },
+            "materialize_off": {
+              "type": "boolean",
+              "description": "`true` writes `select with (materialize = off) * from …` in an import."
             }
           },
           "additionalProperties": false,
@@ -611,6 +756,335 @@
             "additionalProperties": false
           },
           "description": "Functions the project asks to avoid (`avoid-function` finds them). The same as `dbtS2.style.avoidFunctions` in the settings."
+        },
+        "not_equal": {
+          "type": "string",
+          "enum": [
+            "!=",
+            "<>"
+          ],
+          "description": "How `not-equal` writes a comparison that is not equal: `!=` (the default) or `<>`. The same as `dbtS2.style.notEqual` in the settings."
+        },
+        "alias_as": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "implicit",
+                "keep"
+              ],
+              "description": "One word for the aliases of columns and of tables."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "columns": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "implicit",
+                    "keep"
+                  ],
+                  "description": "How the alias of a column is introduced: `explicit` (`x as y`, the default), `implicit` (`x y`) or `keep` (as the file has it)."
+                },
+                "tables": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "implicit",
+                    "keep"
+                  ],
+                  "description": "How the alias of a table is introduced: `explicit` (the default), `implicit` or `keep`."
+                }
+              },
+              "additionalProperties": false,
+              "description": "The aliases of columns and of tables, each on its own."
+            }
+          ],
+          "description": "How `alias-as` introduces an alias: one word for both, or `columns` and `tables` each on its own. The same as `dbtS2.style.aliasAs` in the settings."
+        },
+        "join_type": {
+          "type": "string",
+          "enum": [
+            "explicit",
+            "implicit"
+          ],
+          "description": "How `join-type` writes the inner join: `explicit` (`inner join`, the default) or `implicit` (`join`). The same as `dbtS2.style.joinType` in the settings."
+        },
+        "outer_join": {
+          "type": "string",
+          "enum": [
+            "implicit",
+            "explicit"
+          ],
+          "description": "How `outer-join` writes `left`, `right` and `full` joins: `implicit` (`left join`, the default) or `explicit` (`left outer join`). The same as `dbtS2.style.outerJoin` in the settings."
+        },
+        "cast_style": {
+          "type": "string",
+          "enum": [
+            "operator",
+            "function"
+          ],
+          "description": "How `cast-operator` writes a safe cast: `operator` (`x :> t`, the default) or `function` (`cast(x as t)`). The same as `dbtS2.style.castStyle` in the settings."
+        },
+        "coalesce": {
+          "type": "string",
+          "enum": [
+            "coalesce",
+            "ifnull",
+            "nvl"
+          ],
+          "description": "The function `coalesce` writes for a value with a default: `coalesce` (the default), `ifnull` or `nvl`. The same as `dbtS2.style.coalesce` in the settings."
+        },
+        "union_distinct": {
+          "type": "string",
+          "enum": [
+            "all",
+            "distinct"
+          ],
+          "description": "Which `union` the project wants: `all` or `distinct`. It lets `union-distinct: fix` write it; without it that rule only finds. The same as `dbtS2.style.unionDistinct` in the settings."
+        },
+        "order_direction": {
+          "type": "string",
+          "enum": [
+            "implicit",
+            "explicit"
+          ],
+          "description": "How `order-direction` writes the ascending direction: `implicit` (left out, the default) or `explicit` (`asc`). The same as `dbtS2.style.orderDirection` in the settings."
+        },
+        "count_star": {
+          "type": "string",
+          "enum": [
+            "star",
+            "one"
+          ],
+          "description": "How `count-star` writes a count of rows: `star` (`count(*)`, the default) or `one` (`count(1)`). The same as `dbtS2.style.countStar` in the settings."
+        },
+        "else_null": {
+          "type": "string",
+          "enum": [
+            "implicit",
+            "explicit"
+          ],
+          "description": "How `redundant-else-null` writes a `case` without an else: `implicit` (no `else null`, the default) or `explicit`. The same as `dbtS2.style.elseNull` in the settings."
+        },
+        "qualify_columns": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "string",
+              "enum": [
+                "multi_input",
+                "always"
+              ],
+              "description": "`multi_input`: only a select that reads more than one input (the default); `always`: every select."
+            },
+            "order_by": {
+              "type": "string",
+              "enum": [
+                "ignore",
+                "qualify"
+              ],
+              "description": "`ignore` (the default) leaves `order by` alone; `qualify` writes the table in it too."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Which selects `qualify-columns` looks at. The same as `dbtS2.style.qualifyColumns` in the settings."
+        },
+        "final_cte_when": {
+          "type": "string",
+          "enum": [
+            "always",
+            "with_ctes"
+          ],
+          "description": "When `final-cte` writes the last CTE: `always` (the default), or `with_ctes` only for a model that has a CTE already. The same as `dbtS2.style.finalCteWhen` in the settings."
+        },
+        "sql_case": {
+          "type": "object",
+          "properties": {
+            "keywords": {
+              "type": "string",
+              "enum": [
+                "follow-file",
+                "lower",
+                "upper"
+              ],
+              "description": "The case of SQL keywords: `follow-file` (the default), `lower` or `upper`. `lower` or `upper` turns `keyword-case` on unless `rules` says otherwise."
+            },
+            "functions": {
+              "type": "string",
+              "enum": [
+                "follow-file",
+                "lower",
+                "upper"
+              ],
+              "description": "The case of the function names that rules write."
+            },
+            "types": {
+              "type": "string",
+              "enum": [
+                "follow-file",
+                "lower",
+                "upper"
+              ],
+              "description": "The case of the type names that rules write."
+            }
+          },
+          "additionalProperties": false,
+          "description": "The case that rules write SQL words in. The same as `dbtS2.style.sqlCase` in the settings."
+        },
+        "layout": {
+          "type": "object",
+          "properties": {
+            "indent": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "follow-file",
+                    "tab"
+                  ]
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8
+                }
+              ],
+              "description": "The indent of what rules write: `follow-file` (the default), `tab`, or a number of spaces."
+            },
+            "commas": {
+              "type": "string",
+              "enum": [
+                "follow-file",
+                "trailing",
+                "leading"
+              ],
+              "description": "Where the comma of a list goes: `follow-file` (the default), `trailing` or `leading`."
+            }
+          },
+          "additionalProperties": false,
+          "description": "The layout of what rules write. The same as `dbtS2.style.layout` in the settings."
+        },
+        "function_renames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "description": "The function that is renamed."
+              },
+              "to": {
+                "type": "string",
+                "description": "The name to write instead."
+              },
+              "arity": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8,
+                "description": "Only a call with this many arguments; any call when left out."
+              },
+              "because": {
+                "type": "string",
+                "description": "Why, as the finding says it."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "fix",
+                  "decide"
+                ],
+                "description": "`fix` (the default) rewrites in *Refactor File*; `decide` only finds and offers the change."
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Functions that are called by another name: each becomes a rule of the project. The same as `dbtS2.style.functionRenames` in the settings."
+        },
+        "type_renames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "description": "The type that is renamed."
+              },
+              "to": {
+                "type": "string",
+                "description": "The type to write instead."
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Types that are written as another, in `cast(x as t)` and after `:>`. The same as `dbtS2.style.typeRenames` in the settings."
+        },
+        "custom_rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z]([a-z0-9]|-[a-z0-9])*$",
+                "maxLength": 64,
+                "description": "The name of the rule: lowercase words joined by `-`. `rules` can switch it on or off by this name."
+              },
+              "summary": {
+                "type": "string",
+                "description": "One line that says what the rule finds."
+              },
+              "match": {
+                "type": "string",
+                "description": "The SQL to find, with `$x`, `$...xs` and `$_` where anything may stand."
+              },
+              "replace": {
+                "type": "string",
+                "description": "The SQL to write instead, or one call `{{ macro($x) }}`; without it the rule only finds."
+              },
+              "because": {
+                "type": "string",
+                "description": "Why, as the finding says it."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "fix",
+                  "decide"
+                ],
+                "description": "`fix` (the default with `replace`) rewrites in *Refactor File*; `decide` only finds and offers the change."
+              },
+              "where": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "enum": [
+                    "literal",
+                    "non_null_literal",
+                    "identifier",
+                    "not_literal"
+                  ]
+                },
+                "description": "What a `$variable` may capture: `literal`, `non_null_literal`, `identifier` or `not_literal`."
+              }
+            },
+            "required": [
+              "id",
+              "match"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Rules that the project defines in SQL: each finds a pattern and may rewrite it, proven like every rewrite. The same as `dbtS2.style.customRules` in the settings."
         }
       }
     }

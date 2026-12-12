@@ -143,6 +143,13 @@ pub mod method {
     pub const DBT_RUN_ENDED: &str = "dbtS2/dbtRunEnded";
     /// No params → [`super::DbtRuns`]: the last runs of the project, newest first.
     pub const DBT_RUNS: &str = "dbtS2/runs";
+    /// [`super::ModifiedNodesParams`] → [`super::ModifiedNodesResult`], once the project
+    /// is indexed: the nodes the changed files of a checkpoint change, upstream first.
+    pub const MODIFIED_NODES: &str = "dbtS2/modifiedNodes";
+    /// [`super::ModifiedCommandParams`] → [`super::ModifiedCommandResult`]: the runs of
+    /// dbt for the modified nodes, as shown and as run. Refused when the plan reads a
+    /// state folder that holds no `manifest.json`.
+    pub const MODIFIED_COMMAND: &str = "dbtS2/modifiedCommand";
 
     /// The error code of a request about a file without lineage; the error's `data`
     /// is a [`super::NoLineage`].
@@ -1617,6 +1624,15 @@ pub enum DbtCommandKind {
     RunModel,
     TestModel,
     BuildProject,
+    /// The commands of the modified nodes, one per verb of dbt, and the clone before a
+    /// run. They come from `dbtS2/modifiedCommand`, not `dbtS2/dbtCommand`.
+    ModifiedBuild,
+    ModifiedRun,
+    ModifiedTest,
+    ModifiedSeed,
+    ModifiedSnapshot,
+    ModifiedCompile,
+    ModifiedClone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1664,6 +1680,11 @@ pub struct DbtRunEndedParams {
     #[serde(default)]
     #[ts(optional)]
     pub model: Option<String>,
+    /// For a modified command: [`ModifiedStepLine::selection`], which the list of runs
+    /// keeps.
+    #[serde(default)]
+    #[ts(optional)]
+    pub selection: Option<String>,
     /// As [`DbtCommandLine::target_path`] gave it.
     pub target_path: String,
     /// RFC 3339.
@@ -1713,6 +1734,196 @@ pub struct DbtRunRow {
     pub description: String,
     /// The command line as shown.
     pub detail: String,
+}
+
+/// How a file differs from the checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ChangeStatus.ts")]
+pub enum ChangeStatus {
+    Modified,
+    Added,
+    Deleted,
+    /// `ChangedFile::path` is the new place, `old_path` the one it left.
+    Renamed,
+}
+
+/// Lines of the file as it is now, 1-based, both ends included. A change that only
+/// deletes lines is the line before and the line after the deletion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ChangedLines.ts")]
+pub struct ChangedLines {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// One file the checkpoint differs on, as git says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ChangedFile.ts")]
+pub struct ChangedFile {
+    /// Relative to the project folder, with `/`.
+    pub path: String,
+    pub status: ChangeStatus,
+    /// The place a renamed file left.
+    #[serde(default)]
+    #[ts(optional)]
+    pub old_path: Option<String>,
+    /// Empty for a file that is added, deleted or only renamed: whole, gone or the same.
+    #[serde(default)]
+    pub lines: Vec<ChangedLines>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedNodesParams.ts")]
+pub struct ModifiedNodesParams {
+    pub files: Vec<ChangedFile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedKind.ts")]
+pub enum ModifiedKind {
+    Model,
+    Snapshot,
+    Seed,
+    Source,
+    /// A singular test.
+    Test,
+    /// Only a macro file that was deleted: what it defined is not known any more.
+    Macro,
+}
+
+/// A node, source or test the changes touch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedRow.ts")]
+pub struct ModifiedRow {
+    pub kind: ModifiedKind,
+    /// As dbt selects it; a source is `source.table`.
+    pub name: String,
+    /// Why, in the order found: `template`, `added`, `renamed`, `seedData`,
+    /// `properties`, `deleted`, `macro <name>`. None for a row of `in_chain`.
+    pub reasons: Vec<String>,
+    /// Project-relative: the node's file, or the properties file of a source.
+    pub file: String,
+    /// False for a source, a deleted file and a node that is turned off.
+    pub buildable: bool,
+    /// What the lens of the model's file says about its last run (`built in 0.2 s ·
+    /// 14:02`, `failed · 14:02 · changed since`), from the same record of runs; absent
+    /// for a node that never ran in this project, and for any row but a model's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_run: Option<String>,
+}
+
+/// A file with something to say besides rows, such as `dbt_project.yml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedNote.ts")]
+pub struct ModifiedNote {
+    pub file: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedNodesResult.ts")]
+pub struct ModifiedNodesResult {
+    /// Upstream first; singular tests, then deleted files, last.
+    pub rows: Vec<ModifiedRow>,
+    /// What `state:modified+,+state:modified` selects besides the rows: downstream of
+    /// one modified node and upstream of another. Upstream first.
+    pub in_chain: Vec<ModifiedRow>,
+    pub notes: Vec<ModifiedNote>,
+    /// Project-relative: changed files that touch no node.
+    pub other_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedScope.ts")]
+pub enum ModifiedScope {
+    /// Every name of `selection`.
+    All,
+    /// The one name of `selection`.
+    One,
+    /// `state:modified+,+state:modified`; `selection` is not used.
+    Chain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedStateMode.ts")]
+pub enum ModifiedStateMode {
+    None,
+    /// `--defer --state`.
+    Defer,
+    /// A `dbt clone` of what the nodes read, then the run.
+    Clone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedVerb.ts")]
+pub enum ModifiedVerb {
+    Build,
+    Run,
+    Test,
+    Seed,
+    Snapshot,
+    Compile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedCommandParams.ts")]
+pub struct ModifiedCommandParams {
+    pub scope: ModifiedScope,
+    pub mode: ModifiedStateMode,
+    pub verb: ModifiedVerb,
+    /// The names of `ModifiedRow::name`, for `all` and `one`, and for a `chain` that clones.
+    #[serde(default)]
+    pub selection: Vec<String>,
+    /// The folder of the state's `manifest.json`, as dbt is given it: project-relative
+    /// or absolute. Needed for `chain`, `defer` and `clone`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub state_path: Option<String>,
+    /// `dbtS2.dbt.buildArgs`.
+    #[serde(default)]
+    pub build_args: Vec<String>,
+}
+
+/// One run of dbt of a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedStepLine.ts")]
+pub struct ModifiedStepLine {
+    pub command: DbtCommandKind,
+    /// `Build Modified`.
+    pub title: String,
+    /// After the program, each one argument of the task.
+    pub arguments: Vec<String>,
+    /// As the user reads it, the program shown as `dbt`.
+    pub command_line: String,
+    /// What the list of runs keeps, without the state flags; give it back in
+    /// `DbtRunEndedParams::selection`.
+    pub selection: String,
+    /// Where dbt writes `run_results.json`: absolute.
+    pub target_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ModifiedCommandResult.ts")]
+pub struct ModifiedCommandResult {
+    /// The clone first, when there is one, then the run.
+    pub steps: Vec<ModifiedStepLine>,
+    /// The project's name.
+    pub project: String,
 }
 
 /// Writes one `.ts` file per payload type, plus `methods.ts` with the method names.
@@ -1776,6 +1987,10 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     DbtRunEndedParams::export_all(&config)?;
     DbtRunEnded::export_all(&config)?;
     DbtRuns::export_all(&config)?;
+    ModifiedNodesParams::export_all(&config)?;
+    ModifiedNodesResult::export_all(&config)?;
+    ModifiedCommandParams::export_all(&config)?;
+    ModifiedCommandResult::export_all(&config)?;
     std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
     Ok(())
 }
@@ -1822,6 +2037,8 @@ fn render_method_names() -> String {
         ("DBT_COMMAND", method::DBT_COMMAND),
         ("DBT_RUN_ENDED", method::DBT_RUN_ENDED),
         ("DBT_RUNS", method::DBT_RUNS),
+        ("MODIFIED_NODES", method::MODIFIED_NODES),
+        ("MODIFIED_COMMAND", method::MODIFIED_COMMAND),
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
         ("RUN_SCRATCH_COMMAND", command::RUN_SCRATCH),

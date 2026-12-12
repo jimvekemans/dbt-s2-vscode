@@ -6,19 +6,22 @@
 use s2_catalog::ConversionLevel;
 use s2_sql::TextSpan;
 use s2_sql::sqlparser::ast::Expr;
+use s2_sql::sqlparser::tokenizer::Token;
 use s2_types::{SqlType, TypeAnswer};
 
 use super::StyleRule;
 use super::candidates::{Candidate, Find, FixOffer, Rewrite};
 use super::file_style::WordCase;
 use super::messages::plain_line;
+use super::options::CastPreference;
+use super::spellings::KEYWORDS;
 use super::sql::{Argument, At, Call, Sql, parse_expression};
 
 /// Words that make the type of a cast something `:>` may not take.
 const TYPE_ATTRIBUTES: [&str; 3] = ["character", "charset", "collate"];
 
 /// The largest length SingleStore takes in `cast(… as char(n))`.
-const LARGEST_CAST_CHAR: u64 = 8192;
+pub(super) const LARGEST_CAST_CHAR: u64 = 8192;
 
 /// The types SingleStore refuses in a cast and takes after `:>`, written alone.
 const REFUSED_IN_A_CAST: [&str; 14] = [
@@ -637,12 +640,15 @@ fn has_its_type_written_in_the_file(find: &Find, sql: &Sql, cast: &CastCall) -> 
 }
 
 pub(crate) fn find_cast_operator(find: &Find) -> Vec<Candidate> {
+    if find.settings.cast_style == CastPreference::Function {
+        return find_operator_casts(find);
+    }
     let sql = &find.compiled.sql;
     let mut found = Vec::new();
     for cast in find_casts(sql) {
         if !has_its_type_written_in_the_file(find, sql, &cast) {
             found.push(Candidate {
-                rule: StyleRule::CastOperator,
+                rule: StyleRule::CastOperator.into(),
                 shown_at: sql.span(cast.name),
                 what: "`cast(…)` is written with `:>`".to_string(),
                 fixes: Vec::new(),
@@ -655,15 +661,19 @@ pub(crate) fn find_cast_operator(find: &Find) -> Vec<Candidate> {
         let type_text = type_text(sql, &cast).to_string();
         let name = sql.written(cast.name).to_lowercase();
         let operand = infer_operand(find, sql, &cast);
-        let target =
-            read_cast_target(&type_text, &operand, find.conversion_level, find.words);
+        let target = read_cast_target(
+            &type_text,
+            &operand,
+            find.conversion_level,
+            find.type_words(),
+        );
         let written = match &target {
             CastTarget::AlikeAs(written) => Some(written.as_str()),
             _ => None,
         };
         let shown = plain_line(written.unwrap_or(&type_text));
         let mut place = Candidate {
-            rule: StyleRule::CastOperator,
+            rule: StyleRule::CastOperator.into(),
             shown_at: sql.span(cast.name),
             what: format!("`{name}(…)` is written `… :> {shown}`"),
             fixes: vec![FixOffer {
@@ -699,9 +709,12 @@ pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
         }
         let type_text = type_text(sql, &cast).to_string();
         let operand = infer_operand(find, sql, &cast);
-        let CastTarget::Differs(difference) =
-            read_cast_target(&type_text, &operand, find.conversion_level, find.words)
-        else {
+        let CastTarget::Differs(difference) = read_cast_target(
+            &type_text,
+            &operand,
+            find.conversion_level,
+            find.type_words(),
+        ) else {
             continue;
         };
         let change = difference
@@ -717,7 +730,7 @@ pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
             .into_iter()
             .collect();
         found.push(Candidate {
-            rule: StyleRule::CastFunction,
+            rule: StyleRule::CastFunction.into(),
             shown_at: sql.span(cast.name),
             what: difference.what,
             fixes,
@@ -727,6 +740,186 @@ pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
         });
     }
     found
+}
+
+/// A cast written with the operator, taken apart: the operand and the type after `:>`.
+struct OperatorCast {
+    operand_first: At,
+    operand_last: At,
+    type_first: At,
+    type_last: At,
+}
+
+/// Every `x :> t` of the SQL whose operand starts where a name, a literal or a call can,
+/// and that a cast function can write: a `date`, a `datetime` or a `time`, or a
+/// `varchar(n)`.
+fn find_operator_casts_in(sql: &Sql) -> Vec<OperatorCast> {
+    let mut found = Vec::new();
+    for at in 1..sql.len() {
+        if !sql.is_token(at, &Token::ColonGt) {
+            continue;
+        }
+        let type_first = at + 1;
+        let Some(word) = sql.word(type_first) else {
+            continue;
+        };
+        let type_last = match sql.is_token(type_first + 1, &Token::LParen) {
+            true => match sql.find_close(type_first + 1) {
+                Some(close) => close,
+                None => continue,
+            },
+            false => type_first,
+        };
+        let has_size = type_last > type_first;
+        let fits = match word.value.to_lowercase().as_str() {
+            "date" => !has_size,
+            "datetime" | "time" => true,
+            "varchar" => has_size,
+            _ => false,
+        };
+        let Some(operand_first) = find_operand_start(sql, at - 1) else {
+            continue;
+        };
+        if fits && !sql.has_comment_between(operand_first, type_last) {
+            found.push(OperatorCast {
+                operand_first,
+                operand_last: at - 1,
+                type_first,
+                type_last,
+            });
+        }
+    }
+    found
+}
+
+/// Where the operand that ends at `end` starts: a name, a literal, or a call. `None`
+/// when it is more than that, or when it stands in a longer chain of operators.
+fn find_operand_start(sql: &Sql, end: At) -> Option<At> {
+    let mut start = end;
+    if sql.is_token(end, &Token::RParen) {
+        start = (0..end)
+            .rev()
+            .find(|open| sql.find_close(*open) == Some(end))?;
+        let name = start.checked_sub(1);
+        if let Some(name) = name.filter(|name| {
+            sql.word(*name).is_some_and(|word| {
+                !KEYWORDS.contains(&word.value.to_lowercase().as_str())
+            })
+        }) {
+            start = name;
+        }
+    } else if !matches!(
+        sql.token(end),
+        Token::Word(_)
+            | Token::Number(..)
+            | Token::SingleQuotedString(_)
+            | Token::DoubleQuotedString(_)
+    ) {
+        return None;
+    }
+    while start >= 2
+        && sql.is_token(start - 1, &Token::Period)
+        && sql.word(start - 2).is_some()
+    {
+        start -= 2;
+    }
+    let chained = start > 0
+        && matches!(
+            sql.token(start - 1),
+            Token::ColonGt
+                | Token::BangColonGt
+                | Token::DoubleColon
+                | Token::Period
+                | Token::Arrow
+                | Token::LongArrow
+        );
+    (!chained).then_some(start)
+}
+
+/// `x :> t` is written `cast(x as t)` where SingleStore returns the same for both: the
+/// pairs of the matrix, for the values it measured.
+fn find_operator_casts(find: &Find) -> Vec<Candidate> {
+    let sql = &find.compiled.sql;
+    let mut found = Vec::new();
+    for cast in find_operator_casts_in(sql) {
+        let whole = sql.span_between(cast.operand_first, cast.type_last);
+        if !find.is_written_in_the_file(whole) {
+            continue;
+        }
+        let type_text = sql
+            .slice(sql.span_between(cast.type_first, cast.type_last))
+            .to_string();
+        let shape = read_type_words(&type_text);
+        let value = sql.span_between(cast.operand_first, cast.operand_last);
+        let operand = match &find.types {
+            Some(types) => types.infer_at(value),
+            None => TypeAnswer::NotKnown(s2_types::WhyNot::ColumnTypeNotKnown),
+        };
+        let written = match shape.first.as_str() {
+            "varchar" => {
+                // `x :> varchar(n)` is `cast(x as char(n))` for every value but a float
+                // or a double.
+                let cast_type = format!("char{}", shape.size);
+                match read_cast_target(
+                    &cast_type,
+                    &operand,
+                    find.conversion_level,
+                    WordCase::Lower,
+                ) {
+                    CastTarget::AlikeAs(_) => {
+                        format!("{}{}", find.type_words().write("char"), shape.size)
+                    }
+                    _ => continue,
+                }
+            }
+            _ => match read_cast_target(
+                &type_text,
+                &operand,
+                find.conversion_level,
+                find.type_words(),
+            ) {
+                CastTarget::Alike => type_text.clone(),
+                _ => continue,
+            },
+        };
+        let value_text = sql.slice(value);
+        let call = find.function_words().write("cast");
+        let as_word = find.words.write("as");
+        let unwrapped = strip_parentheses(sql, &cast);
+        let operand_text = unwrapped.unwrap_or(value_text);
+        let shown = plain_line(&written);
+        found.push(Candidate {
+            rule: StyleRule::CastOperator.into(),
+            shown_at: sql.span(cast.type_first - 1),
+            what: format!(
+                "`… :> {}` is written `{call}(… {as_word} {shown})`",
+                plain_line(&type_text)
+            ),
+            fixes: vec![FixOffer {
+                title: format!("write `{call}(… {as_word} {shown})`"),
+                edits: vec![Rewrite::replace(
+                    whole,
+                    format!("{call}({operand_text} {as_word} {written})"),
+                )],
+            }],
+            change: None,
+            refused: None,
+            needs_engine: None,
+        });
+    }
+    found
+}
+
+/// The operand without the parentheses around all of it, when they group nothing: not
+/// a subquery.
+fn strip_parentheses<'s>(sql: &'s Sql, cast: &OperatorCast) -> Option<&'s str> {
+    let (first, last) = (cast.operand_first, cast.operand_last);
+    let wrapped = sql.is_token(first, &Token::LParen)
+        && sql.find_close(first) == Some(last)
+        && !sql.is_word(first + 1, "select")
+        && !sql.is_word(first + 1, "with")
+        && last > first + 1;
+    wrapped.then(|| sql.slice(sql.span_between(first + 1, last - 1)))
 }
 
 /// A value that stands before `:>` as it is: a name, a literal, a call, or an
