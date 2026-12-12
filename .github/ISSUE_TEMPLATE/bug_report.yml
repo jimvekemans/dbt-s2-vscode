@@ -12,7 +12,7 @@ body:
     attributes:
       label: dbt S2 version
       description: The Extensions view shows the extension's; add the server's if you know it.
-      placeholder: "0.10.0"
+      placeholder: "1.0.0"
     validations:
       required: true
   - type: input
