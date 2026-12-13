@@ -3,6 +3,7 @@
 
 import type { DbtCommandKind } from "./generated/DbtCommandKind";
 import type { DbtRunRow } from "./generated/DbtRunRow";
+import type { ProjectTaskKind } from "./generated/ProjectTaskKind";
 import { expandPath } from "./serverPath";
 
 export interface DbtCommandEntry {
@@ -21,6 +22,69 @@ export const DBT_COMMANDS: DbtCommandEntry[] = [
   { id: "dbtS2.testModel", kind: "testModel", title: "Test Model" },
   { id: "dbtS2.buildProject", kind: "buildProject", title: "Build Project" },
 ];
+
+export interface ProjectTaskEntry {
+  /** The VS Code command. */
+  id: string;
+  task: ProjectTaskKind;
+  title: string;
+}
+
+/** The commands of dbt that build nothing: no model, no build arguments, no results to read afterwards. */
+export const PROJECT_TASKS: ProjectTaskEntry[] = [
+  { id: "dbtS2.cleanProject", task: "cleanProject", title: "Clean Project" },
+  { id: "dbtS2.generateDocs", task: "generateDocs", title: "Generate dbt Docs" },
+  { id: "dbtS2.openDocs", task: "openDocs", title: "Open dbt Docs" },
+];
+
+export const CLEAN_PROJECT_BUTTON = "Clean Project";
+export const GENERATE_DOCS_BUTTON = "Generate dbt Docs";
+export const OPEN_DOCS_BUTTON = "Open dbt Docs";
+export const OPEN_ANYWAY_BUTTON = "Open It";
+
+/** The one thing said about a clean or a docs generate: that it failed. */
+export function taskFailed(title: string, exitCode: number): string {
+  return `${title} failed: dbt ended with exit code ${exitCode}. Its output is in the terminal.`;
+}
+
+export function docsGenerated(project: string): string {
+  return `The docs of ${project} are generated.`;
+}
+
+export function noDocsYet(project: string): string {
+  return `dbt has not written the docs of ${project} into its target folder yet. Generate them first?`;
+}
+
+/** Something answers at the address before dbt S2 started a server there. */
+export function addressTaken(url: string): string {
+  return `Something already answers at ${url}, and dbt S2 did not start it in this window. Open it, or set another port in dbtS2.docs.port.`;
+}
+
+export function docsNotAnswering(url: string, seconds: number): string {
+  return `dbt docs serve did not answer at ${url} within ${seconds} seconds. Its output is in the terminal.`;
+}
+
+export function docsServerEnded(url: string): string {
+  return `dbt docs serve ended before it answered at ${url}. Its output is in the terminal.`;
+}
+
+export const DEFAULT_DOCS_PORT = 8580;
+
+/** `dbtS2.docs.port`: a whole number a program may listen on without rights of its own; anything else is the default. */
+export function readDocsPort(value: unknown): number {
+  const usable = typeof value === "number" && Number.isInteger(value) && value >= 1024 && value <= 65535;
+  return usable ? value : DEFAULT_DOCS_PORT;
+}
+
+/** Asks `probe` up to `tries` times, `pause` between two; true as soon as it says yes, false when `stopped` says so or the tries are used up. */
+export async function waitUntil(probe: () => Promise<boolean>, wait: { tries: number; pause: () => Promise<void>; stopped: () => boolean }): Promise<boolean> {
+  for (let attempt = 0; attempt < wait.tries; attempt += 1) {
+    if (wait.stopped()) return false;
+    if (await probe()) return true;
+    await wait.pause();
+  }
+  return false;
+}
 
 /** The commands of the Modified tab (`modifiedBuild` ... `modifiedClone`): their state mode and folder are not kept, so they are not run again. */
 export function isModifiedKind(kind: DbtCommandKind): boolean {

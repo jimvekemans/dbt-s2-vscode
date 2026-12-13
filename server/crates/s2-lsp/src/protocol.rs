@@ -150,6 +150,9 @@ pub mod method {
     /// dbt for the modified nodes, as shown and as run. Refused when the plan reads a
     /// state folder that holds no `manifest.json`.
     pub const MODIFIED_COMMAND: &str = "dbtS2/modifiedCommand";
+    /// [`super::ProjectTaskParams`] → [`super::ProjectTaskLine`]: what a command of dbt
+    /// that builds nothing (clean, the docs site) gets as its arguments.
+    pub const PROJECT_TASK: &str = "dbtS2/projectTask";
     /// [`super::NodeOfFileParams`] → [`super::NodeOfFile`], or null when the file is
     /// no model, snapshot or seed of the project.
     pub const NODE_OF_FILE: &str = "dbtS2/nodeOfFile";
@@ -1694,6 +1697,48 @@ pub struct DbtCommandLine {
     pub question: Option<String>,
 }
 
+/// The commands of dbt that build nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ProjectTaskKind.ts")]
+pub enum ProjectTaskKind {
+    CleanProject,
+    GenerateDocs,
+    OpenDocs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ProjectTaskParams.ts")]
+pub struct ProjectTaskParams {
+    pub task: ProjectTaskKind,
+    /// `dbtS2.docs.port`; 8580 when left out.
+    #[serde(default)]
+    #[ts(optional)]
+    pub docs_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ProjectTaskLine.ts")]
+pub struct ProjectTaskLine {
+    /// After the program, each one argument of the task.
+    pub arguments: Vec<String>,
+    /// As the user reads it, the program shown as `dbt`.
+    pub command_line: String,
+    /// `Clean Project`.
+    pub title: String,
+    /// The project's name.
+    pub project: String,
+    /// Asked before the run, for `cleanProject`.
+    pub question: Option<String>,
+    /// Where the docs site answers, for `openDocs`.
+    pub url: Option<String>,
+    /// Whether the target folder holds what `dbt docs serve` reads: a build, a run or
+    /// `generateDocs` wrote it.
+    pub docs_generated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "DbtRunEndedParams.ts")]
@@ -1994,6 +2039,8 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     TextAnalysedParams::export_all(&config)?;
     ChunkPlanParams::export_all(&config)?;
     NodeOfFileParams::export_all(&config)?;
+    ProjectTaskParams::export_all(&config)?;
+    ProjectTaskLine::export_all(&config)?;
     NodeOfFile::export_all(&config)?;
     ChunkPlanView::export_all(&config)?;
     ExplainRuleParams::export_all(&config)?;
@@ -2064,6 +2111,7 @@ fn render_method_names() -> String {
         ("MODIFIED_NODES", method::MODIFIED_NODES),
         ("MODIFIED_COMMAND", method::MODIFIED_COMMAND),
         ("NODE_OF_FILE", method::NODE_OF_FILE),
+        ("PROJECT_TASK", method::PROJECT_TASK),
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
         ("RUN_SCRATCH_COMMAND", command::RUN_SCRATCH),

@@ -49,6 +49,64 @@ analysis, a YAML file) the six model commands answer `dbt S2: open a model of th
 A model whose name starts with `-` is refused, since dbt would read it as a flag:
 `dbt S2 cannot run dbt on a model named -x: dbt would read the name as a flag.`
 
+## project commands
+
+Three commands that build nothing, in the Command Palette as `dbt S2: …`, for the project of
+the active file. With `dbtS2.docs.port` at its default:
+
+```
+Clean Project            dbt clean
+Generate dbt Docs        dbt docs generate
+Open dbt Docs            dbt docs serve --host 127.0.0.1 --port 8580 --no-open
+```
+
+They take the settings dbt S2 reads the project with and nothing of `dbtS2.dbt.buildArgs`,
+which is for the runs that build. With `dbtS2.target: run`, `dbtS2.profilesDir: profiles`,
+`dbtS2.vars: {run_date: 2024-01-01}`:
+
+```
+dbt docs generate --target run --profiles-dir profiles --vars '{run_date: 2024-01-01}'
+```
+
+Before *Clean Project*, one question, with the buttons `Clean Project` and `Cancel`. It names
+the folders `clean-targets` of `dbt_project.yml` lists, as a block or in brackets:
+
+```
+Delete the folders target and dbt_packages of shop?
+```
+
+One folder, and more than four:
+
+```
+Delete the folder target of shop?
+Delete the folders a, b, c, d and 2 more of shop?
+```
+
+When the project file names none, or names them with Jinja:
+
+```
+Run dbt clean on shop? dbt S2 reads no folder names under clean-targets of dbt_project.yml, so dbt decides what it deletes.
+```
+
+*Clean Project* and *Generate dbt Docs* run as the other commands do, in a terminal, one run
+of a project at a time; they leave no results to read, so they are not in *Show Runs*. A
+failure is said:
+
+```
+Clean Project failed: dbt ended with exit code 1. Its output is in the terminal.
+```
+
+A *Generate dbt Docs* that ends well says `The docs of shop are generated.`, with the button
+`Open dbt Docs`.
+
+*Open dbt Docs* starts `dbt docs serve` once per project and window and shows
+`http://127.0.0.1:8580/` in an editor tab (through the editor's port forwarding in a dev
+container or a remote window). The server stays in its terminal until you end it there. When
+the target folder holds no docs yet, it offers `Generate dbt Docs` first. When something
+answers at the address that this window did not start, it says so and offers `Open It`; a
+server that ends or stays silent for 15 seconds is said, with the terminal as the place to
+look.
+
 ## the command line
 
 After the command and the selection come the settings dbt S2 reads the project with, then

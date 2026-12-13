@@ -9,8 +9,9 @@ use lsp_types::{
     CodeLens, Command, Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
 };
 use s2_dbt::{
-    DbtCommand, EndSeverity, ModelOutcome, NameLocator, Place, Point, ProjectSettings,
-    RunEnd, RunEntry, Severity, Since,
+    CleanTargets, DbtCommand, DocsPort, EndSeverity, ModelOutcome, NameLocator, Place,
+    Point, ProjectSettings, ProjectTask, RunEnd, RunEntry, Severity, Since,
+    TaskRequest,
 };
 use s2_project::NodeKind;
 use s2_sql::sqlparser::tokenizer::Token;
@@ -23,11 +24,13 @@ use crate::protocol::{
     DbtCommandKind, DbtCommandLine, DbtCommandParams, DbtMessageSeverity, DbtRunEnded,
     DbtRunEndedParams, DbtRunRow, DbtRuns, ModifiedCommandParams,
     ModifiedCommandResult, ModifiedScope, ModifiedStateMode, ModifiedStepLine,
-    ModifiedVerb, command,
+    ModifiedVerb, ProjectTaskKind, ProjectTaskLine, ProjectTaskParams, command,
 };
 
 const SOURCE: &str = "dbt";
 const DEFAULT_TARGET_PATH: &str = "target";
+/// Under the target folder: what `dbt docs serve` reads.
+const DOCS_INDEX: &str = "private/index";
 
 /// What dbt reads from the environment of its task. The server runs in the environment the
 /// extension gives the task, so its own is the same.
@@ -205,10 +208,7 @@ impl DbtRunState {
             &params.build_args,
         )
         .map_err(DbtRunError::Arguments)?;
-        let project = analysis
-            .map(|analysis| analysis.project.snapshot.project_name.clone())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| name_folder(&self.root));
+        let project = self.name_project(analysis);
         let question = (command == DbtCommand::BuildProject).then(|| {
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let profiles_dir = find_flag_value(&arguments, &["--profiles-dir"])
@@ -241,6 +241,51 @@ impl DbtRunState {
             target_path,
             question,
         })
+    }
+
+    /// The command line of a command of dbt that builds nothing, and the question
+    /// before a clean.
+    pub fn compose_task(
+        &self,
+        analysis: Option<&Analysis>,
+        params: ProjectTaskParams,
+    ) -> ProjectTaskLine {
+        let task = convert_task(params.task);
+        let docs_port = params.docs_port.map(DocsPort).unwrap_or_default();
+        let arguments = s2_dbt::compose_task_arguments(&TaskRequest {
+            task,
+            settings: &self.read_settings(),
+            docs_port,
+        });
+        let project = self.name_project(analysis);
+        let docs_index = Path::new(&self.find_target_path(&arguments)).join(DOCS_INDEX);
+        ProjectTaskLine {
+            command_line: s2_dbt::show_command_line("dbt", &arguments),
+            title: task.title().to_string(),
+            question: (task == ProjectTask::Clean).then(|| self.ask_clean(&project)),
+            url: (task == ProjectTask::DocsServe)
+                .then(|| s2_dbt::write_docs_url(docs_port)),
+            docs_generated: docs_index.is_dir(),
+            arguments,
+            project,
+        }
+    }
+
+    fn ask_clean(&self, project: &str) -> String {
+        let project_file =
+            crate::paths::read_project_text(&self.root, Path::new("dbt_project.yml"));
+        let targets = project_file
+            .as_deref()
+            .map_or(CleanTargets::Unread, s2_dbt::read_clean_targets);
+        s2_dbt::write_clean_question(project, &targets)
+    }
+
+    /// The name the project gives itself; its folder's while it is being read.
+    fn name_project(&self, analysis: Option<&Analysis>) -> String {
+        analysis
+            .map(|analysis| analysis.project.snapshot.project_name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| name_folder(&self.root))
     }
 
     fn read_settings(&self) -> ProjectSettings {
@@ -617,6 +662,14 @@ fn convert_command(kind: DbtCommandKind) -> DbtCommand {
     }
 }
 
+fn convert_task(kind: ProjectTaskKind) -> ProjectTask {
+    match kind {
+        ProjectTaskKind::CleanProject => ProjectTask::Clean,
+        ProjectTaskKind::GenerateDocs => ProjectTask::DocsGenerate,
+        ProjectTaskKind::OpenDocs => ProjectTask::DocsServe,
+    }
+}
+
 fn convert_kind(command: DbtCommand) -> DbtCommandKind {
     match command {
         DbtCommand::BuildModel => DbtCommandKind::BuildModel,
@@ -863,6 +916,55 @@ mod tests {
         );
         state.target = Some("setting".to_string());
         assert_eq!(ask(&state, None, &[]), named("setting"));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    fn compose_task(state: &DbtRunState, task: ProjectTaskKind) -> ProjectTaskLine {
+        let params = ProjectTaskParams {
+            task,
+            docs_port: Some(9001),
+        };
+        state.compose_task(None, params)
+    }
+
+    #[test]
+    fn a_clean_asks_first_and_the_other_project_commands_do_not() {
+        let cache = make_cache("task-clean");
+        let mut state = make_state(&cache);
+        state.target = Some("dev".to_string());
+        let clean = compose_task(&state, ProjectTaskKind::CleanProject);
+        assert_eq!(clean.title, "Clean Project");
+        assert_eq!(clean.command_line, "dbt clean --target dev");
+        assert_eq!(clean.project, "shop");
+        let question = clean.question.expect("a clean asks");
+        assert!(question.starts_with("Run dbt clean on shop?"), "{question}");
+        assert_eq!(clean.url, None);
+        let generate = compose_task(&state, ProjectTaskKind::GenerateDocs);
+        assert_eq!(generate.command_line, "dbt docs generate --target dev");
+        assert_eq!(generate.question, None);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn open_docs_says_where_the_site_answers_and_whether_it_was_generated() {
+        let cache = make_cache("task-docs");
+        let state = make_state(&cache);
+        let serve = compose_task(&state, ProjectTaskKind::OpenDocs);
+        assert_eq!(
+            serve.arguments,
+            strings(&[
+                "docs",
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "9001",
+                "--no-open"
+            ])
+        );
+        assert_eq!(serve.url.as_deref(), Some("http://127.0.0.1:9001/"));
+        assert_eq!(serve.question, None);
+        assert!(!serve.docs_generated, "the fixture holds no docs index");
         let _ = std::fs::remove_dir_all(&cache);
     }
 

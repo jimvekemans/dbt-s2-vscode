@@ -109,10 +109,10 @@ use crate::protocol::{
     MapDirection, MapRangeParams, MappedRanges, ModifiedCommandParams, ModifiedKind,
     ModifiedNodesParams, NeighbourhoodParams, NoLineage, NoLineageReason, NodeOfFile,
     NodeOfFileParams, PlaceholderInfo, PlannedEdit, PreviewParams, ProjectFileStarter,
-    RefactorFileParams, RuleExplanation, RulesOptions, SettingChangesNothing,
-    ShowRulesResult, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
-    TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, TurnOffRuleParams,
-    TurnOffRuleResult, command, method,
+    ProjectTaskParams, RefactorFileParams, RuleExplanation, RulesOptions,
+    SettingChangesNothing, ShowRulesResult, StatementLog, StatusParams, StatusPhase,
+    TextAnalysedOutcome, TextAnalysedParams, TextPosition, TextRange, TraceLevelParams,
+    TurnOffRuleParams, TurnOffRuleResult, command, method,
 };
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
@@ -1707,6 +1707,10 @@ fn dispatch(
                     Refusal::Plain(ErrorCode::InvalidParams, error.to_string())
                 })
                 .and_then(reply);
+        }
+        method::PROJECT_TASK => {
+            let params: ProjectTaskParams = parse(request)?;
+            return reply(state.dbt.compose_task(state.analysis.as_ref(), params));
         }
         method::DBT_RUNS => return reply(state.dbt.list_runs()),
         method::MODIFIED_COMMAND => {

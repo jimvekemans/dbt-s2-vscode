@@ -13,6 +13,7 @@ import { LiveMode } from "./live";
 import { registerModelName } from "./modelName";
 import { ModifiedPanel } from "./modifiedPanel";
 import { Projects } from "./projects";
+import { ProjectTasks } from "./projectTasks";
 import { ReportDocuments } from "./reportDocuments";
 import { Checks } from "./check";
 import { QueryPlan } from "./plan";
@@ -50,6 +51,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     changes,
     runs,
     refactors,
+    new ProjectTasks(projects, runs),
     output,
     projects,
     new JinjaSqlLanguage(projects),
