@@ -443,6 +443,11 @@ export class ProjectServer implements vscode.Disposable {
     return this.client?.protocol2CodeConverter.asWorkspaceEdit(prepareVsCodePreview(edit, undefined, note));
   }
 
+  /** An edit the server planned, as VS Code makes it at once: nothing is previewed. */
+  async toWorkspaceEdit(edit: WorkspaceEdit): Promise<vscode.WorkspaceEdit | undefined> {
+    return this.client?.protocol2CodeConverter.asWorkspaceEdit(edit);
+  }
+
   /** The server's rename, previewed as VS Code shows it; a refusal is shown in place. */
   private async rename(
     document: vscode.TextDocument,

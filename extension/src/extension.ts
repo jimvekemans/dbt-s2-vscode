@@ -4,6 +4,7 @@ import { Bookmarks } from "./bookmarks";
 import { ChangePlaces } from "./changes";
 import { CompiledSqlViews } from "./compiled";
 import { DbtRuns } from "./dbtRun";
+import { DocsPanel } from "./docsPanel";
 import { registerGettingStarted } from "./gettingStarted";
 import { registerTour } from "./tour";
 import { registerImpact } from "./impact";
@@ -68,6 +69,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     new Bookmarks(projects, context.workspaceState, () => results.shownResult()),
     new LineagePanel(context.extensionUri, projects),
     new ModifiedPanel(context.extensionUri, projects, runs, context.workspaceState),
+    new DocsPanel(context.extensionUri, projects),
     new CompiledSqlViews(projects),
     registerImpact(projects, reports),
     registerLint(context.extension, projects, reports),

@@ -375,6 +375,12 @@
         "icon": "$(copy)"
       },
       {
+        "command": "dbtS2.showDocs",
+        "title": "Show Documentation",
+        "category": "dbt S2",
+        "icon": "$(book)"
+      },
+      {
         "command": "dbtS2.tourCompiledSql",
         "title": "Tour: Show Compiled SQL",
         "category": "dbt S2"
@@ -537,6 +543,10 @@
           "when": "dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch"
         },
         {
+          "command": "dbtS2.showDocs",
+          "when": "dbtS2.active"
+        },
+        {
           "command": "dbtS2.tourCompiledSql",
           "when": "false"
         },
@@ -589,6 +599,11 @@
           "command": "dbtS2.copyModelName",
           "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@8"
+        },
+        {
+          "command": "dbtS2.showDocs",
+          "when": "dbtS2.active && resourceScheme == file && resourceExtname =~ /^\\.(sql|ya?ml)$/ && !dbtS2.editorScratch",
+          "group": "dbtS2@9"
         }
       ],
       "editor/title": [
@@ -730,6 +745,11 @@
           "id": "dbtS2Modified",
           "title": "Modified",
           "icon": "media/activity.svg"
+        },
+        {
+          "id": "dbtS2Docs",
+          "title": "Documentation",
+          "icon": "media/activity.svg"
         }
       ]
     },
@@ -768,6 +788,14 @@
           "id": "dbtS2.modified",
           "name": "Modified",
           "when": "dbtS2.modifiedView"
+        }
+      ],
+      "dbtS2Docs": [
+        {
+          "type": "webview",
+          "id": "dbtS2.docs",
+          "name": "Documentation",
+          "when": "dbtS2.docsView"
         }
       ]
     },

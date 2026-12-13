@@ -1,12 +1,13 @@
-// The Lineage, Results and Modified views of the panel, each offered by a context key of its own.
+// The Lineage, Results, Modified and Documentation views of the panel, each offered by a context key of its own.
 
-export type PanelView = "lineage" | "results" | "modified";
+export type PanelView = "lineage" | "results" | "modified" | "docs";
 
 /** The context key each view's `when` waits for (package.json). */
 export const PANEL_VIEW_KEYS: Record<PanelView, string> = {
   lineage: "dbtS2.lineageView",
   results: "dbtS2.resultsView",
   modified: "dbtS2.modifiedView",
+  docs: "dbtS2.docsView",
 };
 
 const VIEWS = Object.keys(PANEL_VIEW_KEYS) as PanelView[];
