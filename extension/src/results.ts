@@ -46,6 +46,7 @@ export type ResultsWebviewMessage =
   | { type: "cancel" }
   | { type: "goLive" }
   | { type: "openSql" }
+  | { type: "bookmark" }
   | { type: "rowLimit"; rowLimit: number }
   | { type: "variant"; variant: RenderVariantName }
   | { type: "copy"; text: string; what: string }
@@ -66,6 +67,7 @@ export function parseResultsMessage(raw: unknown): ResultsWebviewMessage | undef
     case "cancel":
     case "goLive":
     case "openSql":
+    case "bookmark":
     case "saveCsv":
       return { type: msg.type };
     case "rowLimit":

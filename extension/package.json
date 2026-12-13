@@ -243,6 +243,17 @@
         "category": "dbt S2"
       },
       {
+        "command": "dbtS2.bookmarkQuery",
+        "title": "Bookmark Query",
+        "category": "dbt S2",
+        "icon": "$(bookmark)"
+      },
+      {
+        "command": "dbtS2.showBookmarks",
+        "title": "Show Bookmarks",
+        "category": "dbt S2"
+      },
+      {
         "command": "dbtS2.forgetWarehouseColumns",
         "title": "Forget Warehouse Columns",
         "category": "dbt S2"
@@ -428,6 +439,14 @@
         {
           "command": "dbtS2.previewCte",
           "when": "false"
+        },
+        {
+          "command": "dbtS2.bookmarkQuery",
+          "when": "dbtS2.hasResult"
+        },
+        {
+          "command": "dbtS2.showBookmarks",
+          "when": "dbtS2.active"
         },
         {
           "command": "dbtS2.showChunkPlan",

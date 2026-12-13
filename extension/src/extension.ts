@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { Binaries } from "./binaries";
+import { Bookmarks } from "./bookmarks";
 import { ChangePlaces } from "./changes";
 import { CompiledSqlViews } from "./compiled";
 import { DbtRuns } from "./dbtRun";
@@ -46,6 +47,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const runs = new DbtRuns(projects, context.workspaceState);
   const refactors = new FileRefactorings(projects, reports);
   const runTargets = new RunTargets(projects, context.workspaceState, live);
+  const results = new ResultsPanel(context.extensionUri, projects, live, trace, runTargets);
   context.subscriptions.push(
     binaries,
     changes,
@@ -62,7 +64,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     new Checks(projects),
     new QueryPlan(context.extensionUri, projects),
     runTargets,
-    new ResultsPanel(context.extensionUri, projects, live, trace, runTargets),
+    results,
+    new Bookmarks(projects, context.workspaceState, () => results.shownResult()),
     new LineagePanel(context.extensionUri, projects),
     new ModifiedPanel(context.extensionUri, projects, runs, context.workspaceState),
     new CompiledSqlViews(projects),

@@ -112,6 +112,11 @@ function Toolbar({ view, rowLimit, fileChanged, cancelling, onCancel }: { view: 
             Open SQL
           </button>
         )}
+        {result?.sql && (
+          <button className="button" title="Keep this statement under a name: Show Bookmarks lists them" onClick={() => vscode.postMessage({ type: "bookmark" })}>
+            Bookmark
+          </button>
+        )}
       </div>
     </div>
   );
