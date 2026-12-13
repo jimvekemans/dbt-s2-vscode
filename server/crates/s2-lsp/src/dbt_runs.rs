@@ -29,8 +29,9 @@ use crate::protocol::{
 
 const SOURCE: &str = "dbt";
 const DEFAULT_TARGET_PATH: &str = "target";
-/// Under the target folder: what `dbt docs serve` reads.
-const DOCS_INDEX: &str = "private/index";
+/// Under the target folder: what `dbt docs serve` reads, and refuses to start without.
+/// `dbt docs generate` writes it, and so does a build.
+const DOCS_INDEX: &str = "info_schema/v1";
 
 /// What dbt reads from the environment of its task. The server runs in the environment the
 /// extension gives the task, so its own is the same.
