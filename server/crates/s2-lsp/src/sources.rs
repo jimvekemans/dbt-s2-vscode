@@ -153,7 +153,10 @@ pub(crate) fn answer_plan_sources(
         };
     }
     match plan_add_sources(world, &items) {
-        Ok(changes) => prepare_planned_change(&changes, files, Confirmation::Preview),
+        Ok(changes) => PlannedChange {
+            message: describe_declared(&changes.title),
+            ..prepare_planned_change(&changes, files, Confirmation::Preview)
+        },
         Err(refusal) => refuse_plan(describe_refusal(&refusal)),
     }
 }
@@ -186,6 +189,15 @@ pub(crate) fn prepare_planned_change(
         message: changes.title.clone(),
         edit: serde_json::to_value(edit).ok(),
         files: uris,
+    }
+}
+
+/// The change's title said as done: the editor shows the sentence once the edit is made,
+/// and the title stays what the preview is named.
+fn describe_declared(title: &str) -> String {
+    match title.strip_prefix("Declare ") {
+        Some(what) => format!("Declared {what}."),
+        None => title.to_string(),
     }
 }
 

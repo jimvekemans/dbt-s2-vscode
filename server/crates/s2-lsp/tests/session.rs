@@ -1774,7 +1774,7 @@ fn the_sources_no_yaml_declares_are_listed_and_declared_in_a_preview() {
         ]}),
     );
     assert_eq!(planned["outcome"], "changes");
-    assert_eq!(planned["message"], "Declare 2 tables in 2 files");
+    assert_eq!(planned["message"], "Declared 2 tables in 2 files.");
     assert_eq!(
         planned["files"],
         json!([
