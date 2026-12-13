@@ -12,6 +12,7 @@ mod completion;
 mod dbt_runs;
 mod describe;
 pub mod diagnose;
+mod docs;
 #[doc(hidden)]
 pub use buffer::fail_analysis_of;
 pub use errors::{

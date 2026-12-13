@@ -4155,6 +4155,8 @@ fn is_refactor_request(request: &Request) -> bool {
         method::MISSING_SOURCES,
         method::PLAN_SOURCES,
         method::CONVERT_TO_MODEL,
+        method::MODEL_DOCS,
+        method::DESCRIBE,
     ]
     .contains(&request.method.as_str())
 }
@@ -4264,6 +4266,12 @@ fn read_refactor_ask(
                 asked.uri,
             ))
         }
+        method::MODEL_DOCS => {
+            RefactorAsk::ModelDocs(serde_json::from_value(params).map_err(invalid)?)
+        }
+        method::DESCRIBE => {
+            RefactorAsk::Describe(serde_json::from_value(params).map_err(invalid)?)
+        }
         WillRenameFiles::METHOD => {
             let renames: RenameFilesParams =
                 serde_json::from_value(params).map_err(invalid)?;
@@ -4313,7 +4321,9 @@ fn read_refactor_ask(
         RefactorAsk::RenameFiles(_)
         | RefactorAsk::MissingSources
         | RefactorAsk::PlanSources(_)
-        | RefactorAsk::Convert(_) => None,
+        | RefactorAsk::Convert(_)
+        | RefactorAsk::ModelDocs(_)
+        | RefactorAsk::Describe(_) => None,
     };
     let renames = matches!(
         ask,
@@ -4405,6 +4415,10 @@ fn answer_without_project(id: RequestId, ask: RefactorAsk, why: String) -> Respo
         RefactorAsk::Convert(_) => {
             respond_with(id, crate::sources::refuse_convert(why))
         }
+        RefactorAsk::ModelDocs(_) => {
+            Response::new_err(id, ErrorCode::RequestFailed as i32, why)
+        }
+        RefactorAsk::Describe(_) => respond_with(id, crate::sources::refuse_plan(why)),
     }
 }
 

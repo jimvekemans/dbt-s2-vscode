@@ -2,6 +2,7 @@
 
 mod column;
 mod convert;
+mod describe;
 mod downstream;
 mod everything;
 mod find;
@@ -12,6 +13,7 @@ mod prove;
 mod refuse;
 pub(crate) mod renderer;
 mod routines;
+mod scalar;
 mod sources;
 mod star;
 mod syntax;

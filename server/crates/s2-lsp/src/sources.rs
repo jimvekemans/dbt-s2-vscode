@@ -119,7 +119,7 @@ fn describe_place(place: &ReadPlace, files: &EditorFiles) -> Option<FileLocation
 }
 
 /// A project-relative path as the client reads it, with `/` between its parts.
-fn describe_path(path: &Path) -> String {
+pub(crate) fn describe_path(path: &Path) -> String {
     let parts: Vec<String> = path
         .components()
         .map(|part| part.as_os_str().to_string_lossy().to_string())
@@ -153,7 +153,7 @@ pub(crate) fn answer_plan_sources(
         };
     }
     match plan_add_sources(world, &items) {
-        Ok(changes) => describe_planned(&changes, files),
+        Ok(changes) => prepare_planned_change(&changes, files, Confirmation::Preview),
         Err(refusal) => refuse_plan(describe_refusal(&refusal)),
     }
 }
@@ -162,8 +162,14 @@ pub(crate) fn answer_plan_sources(
 pub(crate) const NO_SOURCE_TO_DECLARE: &str =
     "There is no table to declare as a source.";
 
-fn describe_planned(changes: &ChangeSet, files: &EditorFiles) -> PlannedChange {
-    let edit = prepare_workspace_edit(changes, files, Confirmation::Preview);
+/// The change as the editor takes it: its edit, and the files it changes, those that exist
+/// before those it creates. Its title is the sentence, until the caller says another.
+pub(crate) fn prepare_planned_change(
+    changes: &ChangeSet,
+    files: &EditorFiles,
+    confirmation: Confirmation,
+) -> PlannedChange {
+    let edit = prepare_workspace_edit(changes, files, confirmation);
     let mut uris: Vec<String> = changes
         .gather_edited_files()
         .into_iter()

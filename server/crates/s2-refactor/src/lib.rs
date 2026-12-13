@@ -13,6 +13,7 @@ mod cascade;
 mod changes;
 mod column;
 mod convert;
+mod describe;
 mod find;
 mod hand_reads;
 mod inline;
@@ -29,6 +30,7 @@ mod refusal;
 mod report;
 mod routines;
 mod sources;
+mod splice;
 mod star;
 mod style;
 mod syntax;
@@ -48,6 +50,12 @@ pub use changes::{
 pub use convert::{
     Conversion, ConvertRefusal, LeftTable, Replaced, ScratchConversion,
     describe_conversion, plan_convert, plan_convert_scratch,
+};
+pub use describe::{
+    ColumnText, DescribePlan, DescribeRefusal, DescriptionText, Descriptions,
+    EntryPlace, ListedColumn, MOST_COLUMNS_PER_SAVE, MOST_DESCRIPTION_BYTES,
+    ModelDescriptions, find_entry_node_at, is_documentable, plan_describe,
+    plan_descriptions, read_descriptions,
 };
 pub use find::find_thing;
 pub use ports::{OpenModel, ProjectFiles, RenderFailure, RenderModel, World};

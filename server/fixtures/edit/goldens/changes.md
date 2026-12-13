@@ -790,6 +790,111 @@ A Jinja tag of this SQL is not closed. Close it first: a model is only made from
 macros/import_chunked.sql is not a model of the project: Convert to dbt Model works on a model, or on SQL outside the project.
 ```
 
+## describe
+
+The Documentation tab saves what a person typed as one edit of the properties file, made at
+once, with no preview, and saved by the tab. Only a description that differs from what the
+file says is written, and nothing else in the file moves: not a comment, a blank line, the
+line ends (`\r\n` stays), a byte order mark or a line the edit does not touch. The YAML is
+read line by line and never read and written back.
+
+The title of the change: where the entry stands, then where an entry goes when the model has
+none, as *Describe customer_keys in customer_keys.yml* puts it (the one `models:` list of the
+folder, else a file named like the model):
+
+```
+Describe hub_customer in hub_customer.yml
+Describe customer_keys in customer_keys.yml
+Describe customer_keys in customers_current.yml
+```
+
+What the tab says afterwards:
+
+```
+Wrote 1 description to models/raw_vault/hub_customer.yml.
+Wrote 3 descriptions to models/raw_vault/hub_customer.yml.
+Nothing to write: the descriptions are as the project has them already.
+```
+
+A description is replaced over its whole value, whether it was written bare, in single or
+double quotes, over several lines, or as a block (`|`, `|-`, `>`, `>-`); a comment after it
+stays. A key the entry does not have is added after its `- name:` line, at the indent of the
+keys. A text of one line is written bare when YAML reads it back as it is, else in double
+quotes; a text with line breaks is a `|-` block two columns in from its key, and where a block
+would not keep it as it is, one line in double quotes with `\n`. An empty text is `""`, and
+nothing at all where there is no key. `hub_customer.yml` after a save of the description of
+the model (two lines), of `customer_bk` (`yes`) and of `dv_load_ts` (empty):
+
+```
+version: 2
+
+models:
+  - name: hub_customer
+    description: |-
+      One row per customer.
+      hub_customer_hkey is the MD5 of customer_bk.
+    config:
+      materialized: incremental
+      unique_key: hub_customer_hkey
+      shard_key: [hub_customer_hkey]
+      sort_key: [dv_load_ts, hub_customer_hkey]
+    columns:
+      - name: hub_customer_hkey
+        description: The key every satellite and link of the customer carries.
+        data_type: char(32)
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_bk
+        description: "yes"
+        data_type: varchar(40)
+      - name: dv_load_ts
+        description: ""
+        data_type: datetime(6)
+```
+
+A column the entry does not list yet is added as *Add 1 column to customers_current.yml* adds
+it, with its description. A model without an entry gets one where *Describe customer_keys in
+customer_keys.yml* puts it, listing every column the model returns, with what was typed in
+it:
+
+```
+version: 2
+
+models:
+  - name: customer_keys
+    description: One row per customer.
+    columns:
+      - name: hub_customer_hkey
+        description: ""
+      - name: customer_bk
+        description: The customer number.
+```
+
+Refused, each with one sentence that says where to change the description by hand. The
+sentences name the file as the project writes its path:
+
+```
+models/marts/braces.yml writes the entry of braced in braces: change its descriptions there by hand.
+models/marts/brackets.yml writes the columns of bracketed in brackets or braces: change their descriptions there by hand.
+models/marts/anchors.yml uses a YAML anchor or alias in the entry of anchored: change its descriptions there by hand.
+models/marts/linked.yml is a link to a file outside the project, and dbt S2 does not write there.
+models/marts/lists.yml lists its models in brackets: add the entry of listed there by hand.
+models/marts/customer_keys.yml exists already and has no list to put the entry of customer_keys in: add it there by hand.
+nobody is not a column of customer_orders: the model does not return it and its properties file does not list it.
+hub_customer_hkey is named twice in what is to be saved.
+The description of hub_customer is written with Jinja or in a form dbt S2 does not rewrite, so it cannot be changed from here: change it in models/raw_vault/hub_customer.yml.
+The description of customer_bk is written with Jinja or in a form dbt S2 does not rewrite, so it cannot be changed from here: change it in models/raw_vault/hub_customer.yml.
+The description of customer_bk is 8193 bytes long: a description is at most 8192 bytes.
+The description of customer_bk has a control character: only line feeds and tabs are written.
+2001 columns are named, and one save writes 2000 at most.
+The column name "a\nb" is not one plain line of text.
+model.rename_vault.nowhere is not a model or snapshot of this project, so there is nothing to describe in it.
+```
+
+A description written with Jinja (`{{ doc('x') }}`) is shown as dbt renders it and cannot be
+changed from here. Nothing of this is read from the warehouse.
+
 ## in the editor
 
 - F2, a name, Enter. A change inside one file is applied at once. A change that leaves the

@@ -2,12 +2,21 @@
 //! list columns, the tests that name them. Line by line, as the files are written:
 //! block style, lists in blocks or in brackets, names plain or quoted.
 
+mod scalar;
+mod values;
+
 use std::ops::Range;
 use std::path::Path;
 
 use s2_sql::TextSpan;
 
 use crate::names::{find_words, same_column};
+
+pub(crate) use scalar::{
+    BlockAllowed, DescriptionForm, find_description_form, indent_lines,
+    write_description_key,
+};
+pub(crate) use values::{ScalarStyle, ValueSpan};
 
 /// The keys that hold column names of a model.
 pub(crate) const KEY_SETTINGS: &[&str] = &[
@@ -70,8 +79,13 @@ pub(crate) struct ColumnEntry {
 impl<'a> YamlText<'a> {
     pub fn new(text: &'a str) -> YamlText<'a> {
         let mut lines = Vec::new();
-        let mut start = 0;
-        for raw in text.split_inclusive('\n') {
+        // A byte order mark is no part of the first line: what is written there reads as
+        // if it were not.
+        let mark = text
+            .strip_prefix('\u{feff}')
+            .map_or(0, |_| '\u{feff}'.len_utf8());
+        let mut start = mark;
+        for raw in text[mark..].split_inclusive('\n') {
             let line = raw.trim_end_matches(['\n', '\r']);
             let indent = line.len() - line.trim_start_matches(' ').len();
             let code_end = start + find_comment(line).unwrap_or(line.len());
@@ -406,7 +420,9 @@ impl<'a> YamlText<'a> {
     /// The entry (model or source table) the line is in, with its section.
     pub fn find_entry_at(&self, line: usize) -> Option<(String, String, Range<usize>)> {
         for section in ["models", "snapshots", "seeds"] {
-            let (first, last) = self.find_section(section)?;
+            let Some((first, last)) = self.find_section(section) else {
+                continue;
+            };
             if !(first..last).contains(&line) {
                 continue;
             }

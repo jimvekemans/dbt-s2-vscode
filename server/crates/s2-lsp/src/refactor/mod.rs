@@ -27,15 +27,18 @@ use s2_sql::SqlText;
 use serde::Serialize;
 
 use crate::analysis::{Analysis, BufferIndex, ProjectIndex};
+use crate::docs::{self, DocsRequest};
 use crate::paths::path_from_uri;
 use crate::preview::LiveConnection;
-use crate::protocol::{ChangePlacesParams, PlanSourcesParams, PlannedEdit};
+use crate::protocol::{
+    ChangePlacesParams, DescribeParams, ModelDocsParams, PlanSourcesParams, PlannedEdit,
+};
 use crate::sources::{self, ConvertRequest, ConvertTarget};
 use crate::style::StyleState;
 
 pub(crate) use edits::{Confirmation, prepare_change_places, prepare_workspace_edit};
 pub use ports::{EditorFiles, EngineRenderer, ScreenText, list_project_files};
-pub(crate) use ports::{editor_range_of, offset_of_editor_position};
+pub(crate) use ports::{editor_range_of, is_saved_text, offset_of_editor_position};
 
 pub(crate) use edits::to_lsp_range;
 
@@ -90,6 +93,10 @@ pub(crate) enum RefactorAsk {
     PlanSources(PlanSourcesParams),
     /// The tables of a file written as `ref()` and `source()`.
     Convert(ConvertTarget),
+    /// What the Documentation tab shows of a model.
+    ModelDocs(ModelDocsParams),
+    /// The edit that writes the descriptions a person typed in the tab.
+    Describe(DescribeParams),
 }
 
 /// Which requests a newer one cancels.
@@ -101,6 +108,7 @@ pub(crate) enum RefactorKind {
     File,
     Sources,
     Convert,
+    Docs,
 }
 
 impl RefactorAsk {
@@ -115,6 +123,8 @@ impl RefactorAsk {
             RefactorAsk::MissingSources => "missingSources",
             RefactorAsk::PlanSources(_) => "planSources",
             RefactorAsk::Convert(_) => "convertToModel",
+            RefactorAsk::ModelDocs(_) => "modelDocs",
+            RefactorAsk::Describe(_) => "describe",
         }
     }
 
@@ -130,6 +140,7 @@ impl RefactorAsk {
                 RefactorKind::Sources
             }
             RefactorAsk::Convert(_) => RefactorKind::Convert,
+            RefactorAsk::ModelDocs(_) | RefactorAsk::Describe(_) => RefactorKind::Docs,
         }
     }
 }
@@ -258,6 +269,8 @@ pub(crate) fn answer_refactor(
         RefactorAsk::RenameFiles(_)
         | RefactorAsk::MissingSources
         | RefactorAsk::PlanSources(_)
+        | RefactorAsk::ModelDocs(_)
+        | RefactorAsk::Describe(_)
         | RefactorAsk::Convert(ConvertTarget::Scratch { .. }) => None,
     };
     let screen_model = match request_file {
@@ -329,6 +342,14 @@ pub(crate) fn answer_refactor(
             };
             RefactorOutcome::answer(job.id.clone(), sources::answer_convert(&request))
         }
+        RefactorAsk::ModelDocs(params) => RefactorOutcome::answer(
+            job.id.clone(),
+            docs::answer_model_docs(&DocsRequest::new(&world, &files, job), params),
+        ),
+        RefactorAsk::Describe(params) => RefactorOutcome::answer(
+            job.id.clone(),
+            docs::answer_describe(&DocsRequest::new(&world, &files, job), params),
+        ),
     };
     match renderer.is_cancelled() {
         true => RefactorOutcome::cancelled(job.id.clone()),

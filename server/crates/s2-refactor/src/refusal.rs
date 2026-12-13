@@ -204,6 +204,8 @@ pub enum Refusal {
     Sources(crate::sources::SourcesRefusal),
     /// The file is not made a model.
     Convert(crate::convert::ConvertRefusal),
+    /// No description is written.
+    Describe(crate::describe::DescribeRefusal),
 }
 
 pub fn describe_refusal(refusal: &Refusal) -> String {
@@ -404,5 +406,6 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
         ),
         Refusal::Sources(refusal) => refusal.to_string(),
         Refusal::Convert(refusal) => refusal.to_string(),
+        Refusal::Describe(refusal) => refusal.to_string(),
     }
 }

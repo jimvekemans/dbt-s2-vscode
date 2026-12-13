@@ -8,12 +8,13 @@ use std::path::{Component, Path, PathBuf};
 use s2_catalog::{Column, RelationKey, SchemaLookup};
 use s2_draft::{CallArgument, TagKind, scan_jinja};
 use s2_project::{NodeKind, ProjectNode};
-use s2_sql::{SqlText, TextSpan};
+use s2_sql::TextSpan;
 
 use crate::World;
 use crate::changes::{ChangeSet, Edit, NewFile, Proof};
 use crate::hand_reads::{gather_hand_reads, is_same_relation};
 use crate::refusal::Refusal;
+use crate::splice::{self, FileLines, Splice};
 use crate::view::{find_package, has_template};
 use crate::yaml::{ColumnEntry, YamlText, is_yaml_file};
 use crate::yaml_columns::{ColumnStyle, ColumnToWrite, column_lines, write_scalar};
@@ -532,7 +533,7 @@ fn refuse_odd_names(items: &[&SourceToAdd]) -> Result<(), SourcesRefusal> {
     Ok(())
 }
 
-fn is_one_plain_line(name: &str) -> bool {
+pub(crate) fn is_one_plain_line(name: &str) -> bool {
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     !name.is_empty() && name == name.trim() && !name.contains(breaks)
 }
@@ -856,6 +857,7 @@ impl Writer<'_> {
             .map(|column| ColumnToWrite {
                 name: &column.name,
                 data_type: column.data_type.as_deref(),
+                description: None,
             })
             .collect();
         let items = indent + self.layout.columns_offset;
@@ -879,12 +881,6 @@ fn write_new_file(world: &World, file: &Path, items: &[&SourceToAdd]) -> NewFile
         path: file.to_path_buf(),
         text: format!("version: 2\n\nsources:\n{entries}"),
     }
-}
-
-/// New text for a span of a file: lines before a line, or a line made other lines.
-struct Insertion {
-    span: TextSpan,
-    text: String,
 }
 
 /// The tables of one source that go into its entry, and where the entry's keys stand.
@@ -957,7 +953,7 @@ impl FileContext<'_, '_> {
         &self,
         entry: &Range<usize>,
         source: &SourceGroup,
-    ) -> Result<Insertion, SourcesRefusal> {
+    ) -> Result<Splice, SourcesRefusal> {
         let yaml = &self.yaml;
         if yaml.is_written_in_braces(entry) {
             return Err(SourcesRefusal::SourceInBrackets {
@@ -978,7 +974,7 @@ impl FileContext<'_, '_> {
     }
 
     /// An entry without `tables:` gets the key at its end.
-    fn add_tables_key(&self, entry: &Range<usize>, to_add: &TablesToAdd) -> Insertion {
+    fn add_tables_key(&self, entry: &Range<usize>, to_add: &TablesToAdd) -> Splice {
         let indent = to_add.key_indent;
         let tables =
             self.write_tables(to_add, indent + self.writer.layout.tables_offset);
@@ -992,7 +988,7 @@ impl FileContext<'_, '_> {
         entry: &Range<usize>,
         key: usize,
         to_add: &TablesToAdd,
-    ) -> Result<Insertion, SourcesRefusal> {
+    ) -> Result<Splice, SourcesRefusal> {
         let yaml = &self.yaml;
         let first = to_add.key_indent + self.writer.layout.tables_offset;
         match yaml.find_value_of(key) {
@@ -1021,10 +1017,7 @@ impl FileContext<'_, '_> {
     }
 
     /// New entries at the end of the list, or the list itself at the end of the file.
-    fn add_entries(
-        &self,
-        sources: &[SourceGroup],
-    ) -> Result<Insertion, SourcesRefusal> {
+    fn add_entries(&self, sources: &[SourceGroup]) -> Result<Splice, SourcesRefusal> {
         let yaml = &self.yaml;
         let Some((header, value)) = yaml.find_section_value("sources") else {
             let indent = self.writer.layout.item_indent;
@@ -1052,7 +1045,7 @@ impl FileContext<'_, '_> {
 
     /// The `sources:` list after the last line of the file that says something, set
     /// apart by a blank line; a file that says nothing yet starts with `version: 2`.
-    fn append_section(&self, list: String) -> Insertion {
+    fn append_section(&self, list: String) -> Splice {
         let end = self.yaml.find_content_end(0..self.yaml.line_count());
         let text = match end {
             0 => format!("version: 2\n\n{list}"),
@@ -1063,65 +1056,18 @@ impl FileContext<'_, '_> {
 
     /// `text`, whole lines, before the line `line`; at the end of the file when the
     /// file has no such line.
-    fn insert_before(&self, line: usize, text: String) -> Insertion {
-        if line < self.yaml.line_count() {
-            let at = self.yaml.line_start(line);
-            return Insertion {
-                span: TextSpan::new(at, at),
-                text,
-            };
-        }
-        let at = self.text.len();
-        let breaks = !self.text.is_empty() && !self.text.ends_with('\n');
-        Insertion {
-            span: TextSpan::new(at, at),
-            text: if breaks { format!("\n{text}") } else { text },
-        }
+    fn insert_before(&self, line: usize, text: String) -> Splice {
+        FileLines::new(&self.yaml, self.text).insert_before(line, text)
     }
 
     /// `text` in place of the line `line`.
-    fn replace_line(&self, line: usize, text: String) -> Insertion {
-        let from = self.yaml.line_start(line);
-        let to = match line + 1 < self.yaml.line_count() {
-            true => self.yaml.line_start(line + 1),
-            false => self.text.len(),
-        };
-        Insertion {
-            span: TextSpan::new(from, to),
-            text,
-        }
+    fn replace_line(&self, line: usize, text: String) -> Splice {
+        FileLines::new(&self.yaml, self.text).replace(line, text)
     }
 
     /// The insertions as edits, in the order of the file; several at one place are one
     /// edit, in the order they were made, and a file with `\r\n` keeps them.
-    fn prepare_edits(&self, mut insertions: Vec<Insertion>) -> Vec<Edit> {
-        insertions.sort_by_key(|insertion| insertion.span.start);
-        let mut merged: Vec<Insertion> = Vec::new();
-        for insertion in insertions {
-            match merged.last_mut() {
-                Some(last) if last.span.is_empty() && last.span == insertion.span => {
-                    last.text.push_str(&insertion.text);
-                }
-                _ => merged.push(insertion),
-            }
-        }
-        let windows = self.text.contains("\r\n");
-        let sql = SqlText::new(self.text);
-        merged
-            .into_iter()
-            .map(|insertion| {
-                let text = match windows {
-                    true => insertion.text.replace('\n', "\r\n"),
-                    false => insertion.text,
-                };
-                Edit::replace(
-                    self.file.to_path_buf(),
-                    &sql,
-                    insertion.span,
-                    &text,
-                    None,
-                )
-            })
-            .collect()
+    fn prepare_edits(&self, insertions: Vec<Splice>) -> Vec<Edit> {
+        splice::prepare_edits(self.file, self.text, insertions)
     }
 }
