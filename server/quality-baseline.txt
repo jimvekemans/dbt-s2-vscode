@@ -1,0 +1,790 @@
+# The Rust quality gate's baseline: the violations the code is known to have.
+# One line each: check | file | item | value. Sorted; written by `quality-gate --update-baseline`.
+# A line may go away or get smaller. One that appears or grows needs a reason in the change that adds it.
+file-length | bins/dbt-s2/src/cli.rs | - | 2403
+file-length | bins/dbt-s2/src/style.rs | - | 1659
+file-length | crates/s2-cards/src/tests.rs | - | 1734
+file-length | crates/s2-complete/src/sql.rs | - | 1040
+file-length | crates/s2-engine/src/environment.rs | - | 966
+file-length | crates/s2-engine/src/project.rs | - | 1287
+file-length | crates/s2-lineage/src/query.rs | - | 1802
+file-length | crates/s2-lint/src/chunks.rs | - | 1401
+file-length | crates/s2-live/src/preview_tests.rs | - | 1873
+file-length | crates/s2-live/src/statement.rs | - | 1038
+file-length | crates/s2-lsp/src/analysis.rs | - | 1423
+file-length | crates/s2-lsp/src/dbt_runs.rs | - | 970
+file-length | crates/s2-lsp/src/diagnostics.rs | - | 890
+file-length | crates/s2-lsp/src/modified.rs | - | 1668
+file-length | crates/s2-lsp/src/preview.rs | - | 1419
+file-length | crates/s2-lsp/src/protocol.rs | - | 2068
+file-length | crates/s2-lsp/src/server.rs | - | 4724
+file-length | crates/s2-lsp/src/worker.rs | - | 1167
+file-length | crates/s2-lsp/tests/completion_session.rs | - | 2213
+file-length | crates/s2-lsp/tests/hover_session.rs | - | 3512
+file-length | crates/s2-lsp/tests/live_session.rs | - | 4149
+file-length | crates/s2-lsp/tests/procedure_session.rs | - | 2123
+file-length | crates/s2-lsp/tests/reading_session.rs | - | 1746
+file-length | crates/s2-lsp/tests/session.rs | - | 3290
+file-length | crates/s2-lsp/tests/style_session.rs | - | 1899
+file-length | crates/s2-refactor/src/column.rs | - | 1952
+file-length | crates/s2-refactor/src/style/casts.rs | - | 938
+file-length | crates/s2-refactor/src/style/imports.rs | - | 1116
+file-length | crates/s2-refactor/src/style/pipeline.rs | - | 1785
+file-length | crates/s2-refactor/src/verify.rs | - | 1354
+file-length | crates/s2-refactor/src/yaml.rs | - | 814
+file-length | crates/s2-sql/src/cursor.rs | - | 1263
+file-length | crates/s2-sql/src/routine_names.rs | - | 961
+file-length | crates/s2-sql/src/routines.rs | - | 1735
+file-length | crates/s2-sql/src/syntax.rs | - | 1036
+function-length | bins/dbt-s2/src/actual.rs | fn parse_actual_columns | 43
+function-length | bins/dbt-s2/src/actual.rs | fn render_comparison | 55
+function-length | bins/dbt-s2/src/check.rs | fn run_check | 165
+function-length | bins/dbt-s2/src/commands.rs | fn summarize_coverage | 92
+function-length | bins/dbt-s2/src/diagnose.rs | fn print_summary | 47
+function-length | bins/dbt-s2/src/env_files.rs | fn parse_dot_env | 51
+function-length | bins/dbt-s2/src/explain.rs | fn explain_previews | 127
+function-length | bins/dbt-s2/src/format.rs | fn run_format | 61
+function-length | bins/dbt-s2/src/guard_report.rs | fn check_previews | 56
+function-length | bins/dbt-s2/src/lint.rs | fn lint_to_json | 58
+function-length | bins/dbt-s2/src/lint.rs | fn plan_to_json | 69
+function-length | bins/dbt-s2/src/lint.rs | fn run_lint | 69
+function-length | bins/dbt-s2/src/live.rs | fn run_ping | 67
+function-length | bins/dbt-s2/src/main.rs | fn run | 58
+function-length | bins/dbt-s2/src/output.rs | fn corpus_totals_to_json | 50
+function-length | bins/dbt-s2/src/output.rs | fn lineage_to_json | 81
+function-length | bins/dbt-s2/src/output.rs | fn render_corpus | 99
+function-length | bins/dbt-s2/src/plan.rs | fn run_plan | 174
+function-length | bins/dbt-s2/src/preview.rs | fn render_table | 45
+function-length | bins/dbt-s2/src/preview.rs | fn run_preview | 158
+function-length | bins/dbt-s2/src/relations.rs | fn read_connection | 45
+function-length | bins/dbt-s2/src/relations.rs | fn run_relations | 43
+function-length | bins/dbt-s2/src/relations.rs | fn run_within | 59
+function-length | bins/dbt-s2/src/rename.rs | fn run_rename | 45
+function-length | bins/dbt-s2/src/rename.rs | fn write_changes | 45
+function-length | bins/dbt-s2/src/rules.rs | fn read_rules | 72
+function-length | bins/dbt-s2/src/rules.rs | fn rules_to_json | 69
+function-length | bins/dbt-s2/src/runs.rs | fn show_outcome | 50
+function-length | bins/dbt-s2/src/shadow.rs | fn prepare_models | 50
+function-length | bins/dbt-s2/src/source.rs | fn load_project | 63
+function-length | bins/dbt-s2/src/source.rs | fn prepare_environment | 41
+function-length | bins/dbt-s2/src/style.rs | fn describe_totals | 58
+function-length | bins/dbt-s2/src/style.rs | fn model_to_json | 44
+function-length | bins/dbt-s2/src/style.rs | fn refactor_models | 50
+function-length | bins/dbt-s2/src/style.rs | fn run_style | 104
+function-length | bins/dbt-s2/src/sweep.rs | fn start_session | 64
+function-length | bins/dbt-s2/src/sweep.rs | fn sweep_project | 57
+function-length | bins/dbt-s2/src/sweep.rs | impl Sweeper<'_>::fn ask_everything | 107
+function-length | bins/dbt-s2/src/sweep/place.rs | fn find_context | 74
+function-length | bins/dbt-s2/src/sweep/report.rs | fn render_report | 57
+function-length | bins/dbt-s2/src/sync.rs | fn run_sync | 69
+function-length | bins/dbt-s2/tests/rules.rs | fn cli_style_and_rules_report_custom_rules_presets_and_expanded_values_in_text_and_json | 101
+function-length | bins/dbt-s2/tests/sweep.rs | fn a_panic_is_reported_by_where_it_is_and_what_was_asked_never_by_what_it_said | 81
+function-length | crates/s2-adbc/src/errors.rs | fn scrub_secrets | 54
+function-length | crates/s2-cards/src/cards.rs | fn describe_type | 57
+function-length | crates/s2-cards/src/cards.rs | fn render_star | 41
+function-length | crates/s2-cards/src/tests.rs | fn fullest_cards | 90
+function-length | crates/s2-cards/src/tests.rs | fn golden_cards | 435
+function-length | crates/s2-cards/src/tests.rs | fn minimal_cards | 113
+function-length | crates/s2-complete/src/jinja.rs | fn locate_jinja_cursor | 46
+function-length | crates/s2-complete/src/jinja.rs | fn read_tag_text | 129
+function-length | crates/s2-complete/src/jinja.rs | impl List<'_,'_>::fn gather_expression_starts | 64
+function-length | crates/s2-complete/src/routine.rs | fn locate_routine_cursor | 50
+function-length | crates/s2-complete/src/sql.rs | fn locate_sql_cursor | 48
+function-length | crates/s2-complete/src/sql.rs | impl List<'_,'_>::fn gather_join_conditions | 78
+function-length | crates/s2-complete/src/sql.rs | impl List<'_,'_>::fn gather_names | 73
+function-length | crates/s2-complete/src/sql.rs | impl List<'_,'_>::fn gather_relations | 98
+function-length | crates/s2-complete/src/tests/fixture.rs | fn prepare_fixture | 87
+function-length | crates/s2-complete/src/tests/live_shop.rs | fn prepare_live_shop | 89
+function-length | crates/s2-complete/src/yaml.rs | fn gather_yaml_candidates | 64
+function-length | crates/s2-dbt/src/command.rs | fn compose_selection_arguments | 43
+function-length | crates/s2-dbt/src/command.rs | fn plan_modified_steps | 84
+function-length | crates/s2-dbt/src/outcome.rs | impl RunFacts<'a>::fn describe_test_problem | 58
+function-length | crates/s2-dbt/src/outcome.rs | impl RunFacts<'a>::fn gather_models | 64
+function-length | crates/s2-dbt/src/outcome.rs | impl RunFacts<'a>::fn reach_failure | 44
+function-length | crates/s2-dbt/src/tests.rs | fn a_skip_names_the_nearest_failure_in_any_graph | 84
+function-length | crates/s2-dbt/src/text.rs | fn write_end_message | 55
+function-length | crates/s2-diagnose/src/forms.rs | impl Forms<'_>::fn check_select | 43
+function-length | crates/s2-diagnose/src/names.rs | fn describe_unknown_column | 53
+function-length | crates/s2-diagnose/src/names.rs | fn find_near_relation | 41
+function-length | crates/s2-draft/src/check.rs | fn check_jinja | 50
+function-length | crates/s2-draft/src/scan.rs | fn gather_calls | 63
+function-length | crates/s2-draft/src/scan.rs | fn read_tag | 41
+function-length | crates/s2-draft/src/scratch.rs | fn fill_in_ref | 43
+function-length | crates/s2-draft/src/scratch.rs | fn fill_in_source | 56
+function-length | crates/s2-draft/src/scratch.rs | fn prepare_scratch_text | 73
+function-length | crates/s2-engine/src/client.rs | fn answer_question | 51
+function-length | crates/s2-engine/src/driver.rs | impl Driver::fn render | 89
+function-length | crates/s2-engine/src/environment.rs | fn gather_project_files | 42
+function-length | crates/s2-engine/src/project.rs | fn gather_macros_reaching_environment | 45
+function-length | crates/s2-engine/src/project.rs | impl EngineProject::fn load_everything | 57
+function-length | crates/s2-engine/src/project.rs | impl EngineProject::fn open | 52
+function-length | crates/s2-engine/src/project.rs | impl EngineProject::fn recompile | 76
+function-length | crates/s2-engine/src/project.rs | impl EngineProject::fn render_buffer | 41
+function-length | crates/s2-engine/src/project.rs | impl EngineProject::fn rerender_files | 47
+function-length | crates/s2-engine/src/runtime.rs | fn prepare_tracing | 49
+function-length | crates/s2-engine/src/settings.rs | fn drop_environment_settings | 115
+function-length | crates/s2-engine/src/settings.rs | fn find_origins | 44
+function-length | crates/s2-engine/src/snapshot.rs | fn drop_environment_types | 59
+function-length | crates/s2-engine/tests/environment_reads.rs | fn a_setting_that_something_reading_the_environment_set_is_not_kept | 170
+function-length | crates/s2-engine/tests/environment_reads.rs | fn prepare_project | 100
+function-length | crates/s2-format/src/comments.rs | fn describe_word_change | 47
+function-length | crates/s2-format/src/comments.rs | fn find_comment_change | 51
+function-length | crates/s2-format/src/compare.rs | fn describe_became | 44
+function-length | crates/s2-format/src/compare.rs | fn split_expression | 47
+function-length | crates/s2-format/src/messages.rs | fn describe_refusal | 67
+function-length | crates/s2-format/src/names.rs | fn gather_names | 152
+function-length | crates/s2-format/src/sqlfmt.rs | fn run_sqlfmt | 61
+function-length | crates/s2-format/src/tokens.rs | fn split_template_tokens | 72
+function-length | crates/s2-functions/src/lib.rs | fn prepare_function | 60
+function-length | crates/s2-functions/src/probes.rs | fn classify_answer | 42
+function-length | crates/s2-functions/src/probes.rs | fn read_probe_outcomes | 66
+function-length | crates/s2-functions/src/tests.rs | fn answer_like | 82
+function-length | crates/s2-graph/src/build.rs | fn trace_model_reporting | 49
+function-length | crates/s2-graph/src/queries.rs | impl ProjectLineage::fn gather_impact | 48
+function-length | crates/s2-graph/src/queries.rs | impl ProjectLineage::fn select_neighbourhood | 52
+function-length | crates/s2-lineage/src/expr.rs | impl Tracer<'_>::fn trace_expr | 103
+function-length | crates/s2-lineage/src/expr.rs | impl Tracer<'_>::fn trace_function | 47
+function-length | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn add_relation | 43
+function-length | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn align_union | 48
+function-length | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn close_select_block | 61
+function-length | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn expand_relation | 49
+function-length | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn trace_from_item | 76
+function-length | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn trace_item | 41
+function-length | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn trace_projection | 59
+function-length | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn trace_select | 72
+function-length | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn trace_set_expr | 47
+function-length | crates/s2-lineage/src/shape.rs | fn gather_calls_in | 66
+function-length | crates/s2-lineage/src/visible.rs | fn capture_marker_scope | 41
+function-length | crates/s2-lineage/src/visible.rs | fn find_qualified | 46
+function-length | crates/s2-lineage/src/visible.rs | fn gather_visible_names | 67
+function-length | crates/s2-lineage/src/visible.rs | fn prepare_scanned_names | 56
+function-length | crates/s2-lint/src/chunks.rs | fn analyze_query | 63
+function-length | crates/s2-lint/src/chunks.rs | fn follow_tag | 83
+function-length | crates/s2-lint/src/chunks.rs | impl Walker<'_>::fn check_grouping | 49
+function-length | crates/s2-lint/src/chunks.rs | impl Walker<'_>::fn evaluate_select | 59
+function-length | crates/s2-lint/src/chunks.rs | impl Walker<'_>::fn evaluate_set_operation | 85
+function-length | crates/s2-lint/src/chunks.rs | impl Walker<'_>::fn join_inputs | 47
+function-length | crates/s2-lint/src/chunks.rs | impl Walker<'_>::fn join_rows | 62
+function-length | crates/s2-lint/src/columns.rs | fn check_contract | 41
+function-length | crates/s2-lint/src/columns.rs | fn check_select_stars | 55
+function-length | crates/s2-lint/src/columns.rs | fn check_yaml_columns | 60
+function-length | crates/s2-lint/src/lib.rs | fn check_project | 51
+function-length | crates/s2-lint/src/locate.rs | impl Locator<'s>::fn locate | 54
+function-length | crates/s2-lint/src/messages.rs | fn shard_key | 41
+function-length | crates/s2-lint/src/plan.rs | fn describe_chunk_lens | 49
+function-length | crates/s2-lint/src/plan.rs | fn describe_chunk_plan_text | 81
+function-length | crates/s2-lint/src/plan.rs | fn prepare_setup | 73
+function-length | crates/s2-lint/src/plan.rs | impl NotCheckedKind::fn describe | 48
+function-length | crates/s2-lint/src/settings.rs | fn check_key_columns | 65
+function-length | crates/s2-lint/src/settings.rs | fn check_table_keys | 92
+function-length | crates/s2-lint/src/shard.rs | fn describe_table | 71
+function-length | crates/s2-lint/src/shard.rs | fn gather_table_joins | 42
+function-length | crates/s2-lint/src/tests/goldens.rs | fn every_message_matches_its_golden | 154
+function-length | crates/s2-live/src/drift.rs | fn compare_declared_with_warehouse | 70
+function-length | crates/s2-live/src/header.rs | fn render_result_header | 59
+function-length | crates/s2-live/src/page.rs | fn format_cell | 64
+function-length | crates/s2-live/src/preview_tests.rs | fn cells_keep_full_precision_for_decimals_and_big_integers | 88
+function-length | crates/s2-live/src/preview_tests.rs | fn every_header_matches_its_golden_text | 84
+function-length | crates/s2-live/src/statement.rs | fn build_statement | 54
+function-length | crates/s2-live/src/statement.rs | fn describe_missing_tables | 104
+function-length | crates/s2-live/src/statement.rs | fn resolve_statement | 113
+function-length | crates/s2-live/src/sync.rs | fn sync_catalog | 42
+function-length | crates/s2-live/src/upstream.rs | fn substitute_upstream | 179
+function-length | crates/s2-lsp/src/analysis.rs | impl ProjectIndex::fn build | 59
+function-length | crates/s2-lsp/src/buffer.rs | fn analyse_buffer | 96
+function-length | crates/s2-lsp/src/buffer.rs | fn compose_buffer_diagnostics | 66
+function-length | crates/s2-lsp/src/buffer.rs | fn render_variants | 48
+function-length | crates/s2-lsp/src/check.rs | fn ask_result_types | 43
+function-length | crates/s2-lsp/src/check.rs | fn run_check | 124
+function-length | crates/s2-lsp/src/completion/cards.rs | fn describe_card | 82
+function-length | crates/s2-lsp/src/completion/cursor.rs | fn find_in_analysis | 46
+function-length | crates/s2-lsp/src/completion/index.rs | fn describe_model | 66
+function-length | crates/s2-lsp/src/completion/index.rs | impl CompletionIndex::fn build | 55
+function-length | crates/s2-lsp/src/completion/index.rs | impl CompletionIndex::fn count_uses | 82
+function-length | crates/s2-lsp/src/dbt_runs.rs | impl DbtRunState::fn compose | 56
+function-length | crates/s2-lsp/src/dbt_runs.rs | impl DbtRunState::fn compose_modified | 41
+function-length | crates/s2-lsp/src/dbt_runs.rs | impl DbtRunState::fn end_run | 92
+function-length | crates/s2-lsp/src/diagnose.rs | impl Diagnoser::fn diagnose_text | 66
+function-length | crates/s2-lsp/src/diagnose.rs | impl Diagnoser::fn hover_text | 61
+function-length | crates/s2-lsp/src/diagnostics.rs | fn hide_quoted_words | 44
+function-length | crates/s2-lsp/src/diagnostics.rs | fn locate_problem | 94
+function-length | crates/s2-lsp/src/hover/column.rs | fn describe_lineage_column | 45
+function-length | crates/s2-lsp/src/hover/column.rs | fn describe_made_by_text | 42
+function-length | crates/s2-lsp/src/hover/column.rs | fn find_read_from | 41
+function-length | crates/s2-lsp/src/hover/find.rs | fn find_in_call | 59
+function-length | crates/s2-lsp/src/hover/find.rs | fn find_table_by_name | 46
+function-length | crates/s2-lsp/src/hover/mod.rs | fn describe_text_subject | 52
+function-length | crates/s2-lsp/src/hover/routine.rs | fn find_routine_card | 55
+function-length | crates/s2-lsp/src/hover/words.rs | fn describe_function | 46
+function-length | crates/s2-lsp/src/hover/words.rs | fn read_project_vars | 50
+function-length | crates/s2-lsp/src/jinja.rs | fn scan_expression | 42
+function-length | crates/s2-lsp/src/lib.rs | fn prepare_capabilities | 83
+function-length | crates/s2-lsp/src/lint.rs | fn describe_findings | 45
+function-length | crates/s2-lsp/src/lint.rs | fn lint_buffer | 50
+function-length | crates/s2-lsp/src/lint.rs | fn prepare_chunk_plan | 53
+function-length | crates/s2-lsp/src/modified.rs | impl Found::fn add_macro_callers | 41
+function-length | crates/s2-lsp/src/modified.rs | impl Found::fn finish | 43
+function-length | crates/s2-lsp/src/names.rs | fn gather_names | 92
+function-length | crates/s2-lsp/src/navigate.rs | fn find_definitions | 55
+function-length | crates/s2-lsp/src/no_lineage.rs | fn describe_file | 45
+function-length | crates/s2-lsp/src/plan.rs | fn fail | 43
+function-length | crates/s2-lsp/src/plan.rs | fn run_model_plan | 80
+function-length | crates/s2-lsp/src/plan.rs | fn send_plan | 58
+function-length | crates/s2-lsp/src/preview.rs | fn run_preview | 51
+function-length | crates/s2-lsp/src/preview.rs | fn send_statement | 91
+function-length | crates/s2-lsp/src/protocol.rs | fn export_typescript | 65
+function-length | crates/s2-lsp/src/protocol.rs | fn render_method_names | 69
+function-length | crates/s2-lsp/src/reading.rs | fn gather_colours | 43
+function-length | crates/s2-lsp/src/reading.rs | fn gather_macro_symbols | 47
+function-length | crates/s2-lsp/src/refactor/actions.rs | fn gather_refactor_actions | 52
+function-length | crates/s2-lsp/src/refactor/actions.rs | fn prepare_style_actions | 41
+function-length | crates/s2-lsp/src/refactor/edits.rs | fn prepare_change_places | 65
+function-length | crates/s2-lsp/src/refactor/edits.rs | fn prepare_workspace_edit | 109
+function-length | crates/s2-lsp/src/refactor/mod.rs | fn answer_file_renames | 42
+function-length | crates/s2-lsp/src/refactor/mod.rs | fn answer_refactor | 99
+function-length | crates/s2-lsp/src/refactor/mod.rs | fn answer_refactor_file | 51
+function-length | crates/s2-lsp/src/reports.rs | fn map_range | 52
+function-length | crates/s2-lsp/src/reports.rs | fn prepare_coverage | 64
+function-length | crates/s2-lsp/src/reports.rs | fn prepare_impact_report | 80
+function-length | crates/s2-lsp/src/reports.rs | fn prepare_neighbourhood | 88
+function-length | crates/s2-lsp/src/reports.rs | fn prepare_trace_level | 61
+function-length | crates/s2-lsp/src/routine_places.rs | fn find_places | 49
+function-length | crates/s2-lsp/src/scratch.rs | fn check_scratch_text | 55
+function-length | crates/s2-lsp/src/scratch.rs | fn find_file_role | 55
+function-length | crates/s2-lsp/src/scratch_run.rs | fn read_scratch_statements | 47
+function-length | crates/s2-lsp/src/server.rs | fn answer_reading_request | 114
+function-length | crates/s2-lsp/src/server.rs | fn answer_signature_help | 49
+function-length | crates/s2-lsp/src/server.rs | fn apply_buffer_report | 90
+function-length | crates/s2-lsp/src/server.rs | fn apply_event | 118
+function-length | crates/s2-lsp/src/server.rs | fn ask_to_watch_style_files | 65
+function-length | crates/s2-lsp/src/server.rs | fn compose_buffer_problems | 59
+function-length | crates/s2-lsp/src/server.rs | fn dispatch | 277
+function-length | crates/s2-lsp/src/server.rs | fn explain_rule | 49
+function-length | crates/s2-lsp/src/server.rs | fn gather_document_symbols | 45
+function-length | crates/s2-lsp/src/server.rs | fn handle_message | 163
+function-length | crates/s2-lsp/src/server.rs | fn move_links | 43
+function-length | crates/s2-lsp/src/server.rs | fn prepare_code_lenses | 47
+function-length | crates/s2-lsp/src/server.rs | fn prepare_view | 47
+function-length | crates/s2-lsp/src/server.rs | fn read_refactor_ask | 107
+function-length | crates/s2-lsp/src/server.rs | fn route_live_request | 78
+function-length | crates/s2-lsp/src/server.rs | fn run | 133
+function-length | crates/s2-lsp/src/server.rs | fn start_check | 56
+function-length | crates/s2-lsp/src/server.rs | fn start_format | 84
+function-length | crates/s2-lsp/src/server.rs | fn start_plan | 81
+function-length | crates/s2-lsp/src/server.rs | fn start_preview | 53
+function-length | crates/s2-lsp/src/server.rs | fn start_scratch_file_run | 51
+function-length | crates/s2-lsp/src/server.rs | fn turn_off_rule | 46
+function-length | crates/s2-lsp/src/server.rs | fn update_document | 60
+function-length | crates/s2-lsp/src/symbols.rs | fn describe_node | 59
+function-length | crates/s2-lsp/src/symbols.rs | fn read_source_lines | 60
+function-length | crates/s2-lsp/src/worker.rs | impl Worker::fn analyse_buffer | 92
+function-length | crates/s2-lsp/src/worker.rs | impl Worker::fn apply_rules | 48
+function-length | crates/s2-lsp/src/worker.rs | impl Worker::fn apply_warehouse_columns | 57
+function-length | crates/s2-lsp/src/worker.rs | impl Worker::fn publish_current | 65
+function-length | crates/s2-lsp/src/worker.rs | impl Worker::fn run | 58
+function-length | crates/s2-lsp/tests/completion_session.rs | fn completion_answers_in_time_on_a_large_model | 109
+function-length | crates/s2-lsp/tests/completion_session.rs | fn every_golden_list_is_the_editors_list | 128
+function-length | crates/s2-lsp/tests/completion_session.rs | fn every_place_of_a_text_with_wide_characters_gets_an_answer | 92
+function-length | crates/s2-lsp/tests/completion_session.rs | fn the_card_of_an_item_is_the_card_of_its_hover | 110
+function-length | crates/s2-lsp/tests/hover_session.rs | fn a_problem_in_sql_that_the_environment_wrote_does_not_quote_it | 112
+function-length | crates/s2-lsp/tests/hover_session.rs | fn connect_to_a_stand_in_server | 96
+function-length | crates/s2-lsp/tests/hover_session.rs | fn golden_places | 104
+function-length | crates/s2-lsp/tests/hover_session.rs | fn no_card_shows_the_value_of_an_environment_variable_in_compiled_sql | 113
+function-length | crates/s2-lsp/tests/hover_session.rs | fn walk_for_tokens | 166
+function-length | crates/s2-lsp/tests/live_session.rs | fn a_scratch_statement_runs_on_another_target_over_its_own_connection | 106
+function-length | crates/s2-lsp/tests/live_session.rs | impl Warehouse for ShopWarehouse::fn describe | 92
+function-length | crates/s2-lsp/tests/live_session.rs | impl Warehouse for ShopWarehouse::fn query | 87
+function-length | crates/s2-lsp/tests/rename_session.rs | fn code_actions_are_offered_or_greyed_out_with_their_reason | 109
+function-length | crates/s2-lsp/tests/run_session.rs | fn the_modified_nodes_and_their_commands_come_from_the_server | 149
+function-length | crates/s2-lsp/tests/session.rs | fn custom_requests_answer_from_the_snapshot | 139
+function-length | crates/s2-lsp/tests/style_session.rs | fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb | 93
+function-length | crates/s2-lsp/tests/style_session.rs | fn lsp_publishes_diagnostics_quick_fixes_and_explain_for_custom_rules | 107
+function-length | crates/s2-lsp/tests/support/generated.rs | fn generate_project | 139
+function-length | crates/s2-outline/src/colours.rs | fn colour_expression | 66
+function-length | crates/s2-outline/src/folding.rs | fn fold_comments | 50
+function-length | crates/s2-outline/src/folding.rs | impl ClauseFolder<'f>::fn fold_all | 44
+function-length | crates/s2-outline/src/lexer.rs | impl Lexer<'t>::fn lex_all | 52
+function-length | crates/s2-outline/src/routines.rs | fn describe_pipeline | 59
+function-length | crates/s2-outline/src/routines.rs | fn describe_step | 107
+function-length | crates/s2-project/src/artifacts.rs | fn prepare_config | 54
+function-length | crates/s2-project/src/lib.rs | impl NodeConfig::fn settings | 87
+function-length | crates/s2-queryplan/src/lib.rs | fn read_node | 46
+function-length | crates/s2-refactor/src/column.rs | fn changes_named_elsewhere | 44
+function-length | crates/s2-refactor/src/column.rs | fn count_other_places | 62
+function-length | crates/s2-refactor/src/column.rs | fn describe_call_by_hand | 91
+function-length | crates/s2-refactor/src/column.rs | fn find_culprit_calls | 42
+function-length | crates/s2-refactor/src/column.rs | fn find_model_other_columns | 54
+function-length | crates/s2-refactor/src/column.rs | fn find_yaml_other_columns | 45
+function-length | crates/s2-refactor/src/column.rs | fn list_package_readers | 77
+function-length | crates/s2-refactor/src/column.rs | fn plan_file_column_rename | 48
+function-length | crates/s2-refactor/src/column.rs | fn plan_from | 43
+function-length | crates/s2-refactor/src/column.rs | fn plan_symbol_edit | 54
+function-length | crates/s2-refactor/src/column.rs | fn prove_models | 45
+function-length | crates/s2-refactor/src/column.rs | fn scan_model | 127
+function-length | crates/s2-refactor/src/column.rs | fn scan_named_here | 76
+function-length | crates/s2-refactor/src/column.rs | fn scan_yaml | 92
+function-length | crates/s2-refactor/src/inline.rs | fn gather_places | 43
+function-length | crates/s2-refactor/src/listed.rs | fn check_relationships | 54
+function-length | crates/s2-refactor/src/listed.rs | fn list_unknown | 42
+function-length | crates/s2-refactor/src/model.rs | fn list_readers_without_ref | 42
+function-length | crates/s2-refactor/src/model.rs | fn plan_model_rename | 87
+function-length | crates/s2-refactor/src/model.rs | fn scan_refs | 45
+function-length | crates/s2-refactor/src/model.rs | fn scan_yaml_names | 46
+function-length | crates/s2-refactor/src/project_rules/extends.rs | fn resolve_within | 48
+function-length | crates/s2-refactor/src/project_rules/extends.rs | impl Walk::fn read_entry | 100
+function-length | crates/s2-refactor/src/project_rules/files.rs | fn read_project_file_in | 47
+function-length | crates/s2-refactor/src/project_rules/rules_in_force.rs | impl RulesInForce::fn finalize | 70
+function-length | crates/s2-refactor/src/project_rules/rules_in_force.rs | impl RulesInForce::fn then | 44
+function-length | crates/s2-refactor/src/project_rules/settings.rs | fn read_scope | 42
+function-length | crates/s2-refactor/src/project_rules/settings_json.rs | fn read_settings_json | 41
+function-length | crates/s2-refactor/src/project_rules/show.rs | fn describe_rules_plainly | 62
+function-length | crates/s2-refactor/src/project_rules/show.rs | fn describe_show_rules | 66
+function-length | crates/s2-refactor/src/project_rules/show.rs | fn describe_what_changes_nothing | 57
+function-length | crates/s2-refactor/src/project_rules/starter.rs | fn write_imports | 57
+function-length | crates/s2-refactor/src/project_rules/starter.rs | fn write_option | 59
+function-length | crates/s2-refactor/src/project_rules/tests/custom_rules.rs | fn cross_layer_rules_override_toggles_custom_rule_defined_in_project_file_or_preset | 92
+function-length | crates/s2-refactor/src/project_rules/tests/custom_rules.rs | fn show_rules_and_create_project_file_include_presets_expanded_options_and_custom_rules | 113
+function-length | crates/s2-refactor/src/project_rules/tests/house.rs | fn extends_layers_presets_and_relative_files_before_project_file | 112
+function-length | crates/s2-refactor/src/project_rules/tests/house.rs | fn extends_rejects_absolute_path_boundary_escape_cycle_and_excessive_depth | 128
+function-length | crates/s2-refactor/src/project_rules/tests/manifest.rs | fn manifest_and_schema_stay_in_sync_with_all_rules_and_settings | 115
+function-length | crates/s2-refactor/src/project_rules/turn_off.rs | fn add_a_line_under_rules | 58
+function-length | crates/s2-refactor/src/project_rules/values.rs | impl StyleValue::fn describe | 61
+function-length | crates/s2-refactor/src/qualify.rs | fn read_block_columns | 42
+function-length | crates/s2-refactor/src/qualify.rs | fn read_select | 109
+function-length | crates/s2-refactor/src/refusal.rs | fn describe_refusal | 196
+function-length | crates/s2-refactor/src/report.rs | fn describe_counts | 54
+function-length | crates/s2-refactor/src/report.rs | fn describe_edits | 43
+function-length | crates/s2-refactor/src/report.rs | fn describe_proof | 42
+function-length | crates/s2-refactor/src/routines.rs | fn plan_declared_rename | 113
+function-length | crates/s2-refactor/src/routines.rs | fn plan_routine_rename | 97
+function-length | crates/s2-refactor/src/routines.rs | fn verify_calls | 47
+function-length | crates/s2-refactor/src/routines.rs | fn verify_declared | 122
+function-length | crates/s2-refactor/src/star.rs | impl StarAt<'_,'_>::fn write_columns | 74
+function-length | crates/s2-refactor/src/style/casts.rs | fn find_cast_operator | 58
+function-length | crates/s2-refactor/src/style/casts.rs | fn find_operator_casts | 67
+function-length | crates/s2-refactor/src/style/casts.rs | fn read_cast_target | 104
+function-length | crates/s2-refactor/src/style/casts.rs | fn read_char_target | 46
+function-length | crates/s2-refactor/src/style/casts.rs | fn read_temporal_target | 72
+function-length | crates/s2-refactor/src/style/comments.rs | fn find_comment_places | 41
+function-length | crates/s2-refactor/src/style/custom.rs | impl CompiledCustomRule::fn explain | 55
+function-length | crates/s2-refactor/src/style/custom.rs | impl CompiledCustomRule::fn find_candidates | 48
+function-length | crates/s2-refactor/src/style/custom.rs | impl CompiledCustomRule::fn lower_function_rename | 47
+function-length | crates/s2-refactor/src/style/decide.rs | fn describe_pipes_chain | 51
+function-length | crates/s2-refactor/src/style/decide.rs | fn find_comma_join | 46
+function-length | crates/s2-refactor/src/style/decide.rs | fn find_join_using | 42
+function-length | crates/s2-refactor/src/style/diff.rs | fn diff_lines | 49
+function-length | crates/s2-refactor/src/style/explain.rs | fn explain_style_rule | 84
+function-length | crates/s2-refactor/src/style/final_cte.rs | fn rename_place | 45
+function-length | crates/s2-refactor/src/style/final_cte.rs | fn wrap_place | 101
+function-length | crates/s2-refactor/src/style/finder.rs | fn find_places_of | 70
+function-length | crates/s2-refactor/src/style/findings.rs | fn find_style_findings | 81
+function-length | crates/s2-refactor/src/style/fix.rs | fn offer_style_fixes | 68
+function-length | crates/s2-refactor/src/style/fix.rs | fn plan_style_fix | 41
+function-length | crates/s2-refactor/src/style/fix.rs | fn select_places | 54
+function-length | crates/s2-refactor/src/style/hand_imports.rs | fn find_in_render | 72
+function-length | crates/s2-refactor/src/style/house.rs | fn put_cast_in_form | 46
+function-length | crates/s2-refactor/src/style/house_expressions.rs | fn put_cast_in_form | 41
+function-length | crates/s2-refactor/src/style/house_expressions.rs | fn put_using_in_form | 54
+function-length | crates/s2-refactor/src/style/import_call.rs | fn add_entries | 75
+function-length | crates/s2-refactor/src/style/imports.rs | fn collect_render | 115
+function-length | crates/s2-refactor/src/style/imports.rs | fn convert_hand_imports | 118
+function-length | crates/s2-refactor/src/style/imports.rs | fn find_cte_head | 45
+function-length | crates/s2-refactor/src/style/imports.rs | fn find_imports_first | 157
+function-length | crates/s2-refactor/src/style/imports.rs | fn find_new_call_head | 56
+function-length | crates/s2-refactor/src/style/imports.rs | fn gather_new_entries | 42
+function-length | crates/s2-refactor/src/style/imports.rs | fn plan_reads | 59
+function-length | crates/s2-refactor/src/style/imports.rs | fn settle_names | 62
+function-length | crates/s2-refactor/src/style/imports.rs | fn write_import | 42
+function-length | crates/s2-refactor/src/style/pattern.rs | fn build_plan | 64
+function-length | crates/s2-refactor/src/style/pattern.rs | fn build_program | 63
+function-length | crates/s2-refactor/src/style/pattern.rs | fn check_variadics | 63
+function-length | crates/s2-refactor/src/style/pattern/render.rs | fn instantiate | 67
+function-length | crates/s2-refactor/src/style/pattern/render.rs | fn instantiate::impl VisitorMut for Filler<'_>::fn pre_visit_expr | 43
+function-length | crates/s2-refactor/src/style/pattern/render.rs | impl Writer<'_,F>::fn write_parts | 45
+function-length | crates/s2-refactor/src/style/pattern/render.rs | impl Writer<'_,F>::fn write_tokens | 50
+function-length | crates/s2-refactor/src/style/pipeline.rs | fn refactor_with | 66
+function-length | crates/s2-refactor/src/style/pipeline.rs | impl Run<'a,'w>::fn find | 49
+function-length | crates/s2-refactor/src/style/pipeline.rs | impl Run<'a,'w>::fn gather_left | 51
+function-length | crates/s2-refactor/src/style/place.rs | impl Placement<'_>::fn place | 51
+function-length | crates/s2-refactor/src/style/project_file.rs | fn read_text | 45
+function-length | crates/s2-refactor/src/style/project_file/anchors.rs | impl Scan::fn read_line | 88
+function-length | crates/s2-refactor/src/style/project_file/custom.rs | impl Reader<'_>::fn read_custom_rule | 89
+function-length | crates/s2-refactor/src/style/project_file/custom.rs | impl Reader<'_>::fn read_function_renames | 51
+function-length | crates/s2-refactor/src/style/project_file/options.rs | impl Reader<'_>::fn read_option | 46
+function-length | crates/s2-refactor/src/style/project_file/reader.rs | impl Reader<'_>::fn finish_file | 58
+function-length | crates/s2-refactor/src/style/qualify_rule.rs | fn describe_reading | 66
+function-length | crates/s2-refactor/src/style/report.rs | fn describe_change | 70
+function-length | crates/s2-refactor/src/style/rules.rs | impl StyleRule::fn summary | 74
+function-length | crates/s2-refactor/src/style/shift.rs | fn find_lines_inside_quotes | 58
+function-length | crates/s2-refactor/src/style/spellings.rs | fn find_is_null_operator | 45
+function-length | crates/s2-refactor/src/style/spellings.rs | fn find_outer_join | 47
+function-length | crates/s2-refactor/src/style/subquery.rs | fn judge | 89
+function-length | crates/s2-refactor/src/style/subquery.rs | fn make_place | 56
+function-length | crates/s2-refactor/src/style/tree.rs | impl Visitor for Reader<'_>::fn pre_visit_table_factor | 53
+function-length | crates/s2-refactor/src/style/undo.rs | fn rename_cte | 57
+function-length | crates/s2-refactor/src/style/wording.rs | fn find_alias_as | 53
+function-length | crates/s2-refactor/src/style/wording.rs | fn find_function_names | 47
+function-length | crates/s2-refactor/src/syntax.rs | fn find_item_end | 48
+function-length | crates/s2-refactor/src/syntax.rs | impl Collector<'_>::fn collect_select | 53
+function-length | crates/s2-refactor/src/tests/column.rs | fn every_place_that_spells_the_old_name_is_an_edit_a_listed_place_or_another_column | 146
+function-length | crates/s2-refactor/src/tests/column.rs | fn hostile_vault | 96
+function-length | crates/s2-refactor/src/tests/refuse.rs | fn every_refusal_has_its_golden_sentence | 81
+function-length | crates/s2-refactor/src/tests/renderer.rs | impl VaultRenderer::fn render_pieces | 84
+function-length | crates/s2-refactor/src/tests/vault.rs | impl Vault::fn from_files_with | 97
+function-length | crates/s2-refactor/src/thing.rs | fn plan_rename | 44
+function-length | crates/s2-refactor/src/verify.rs | fn refuse_difference | 50
+function-length | crates/s2-refactor/src/verify.rs | fn verify_model | 42
+function-length | crates/s2-refactor/src/verify.rs | impl Sides<'_>::fn compare_issues | 58
+function-length | crates/s2-refactor/src/verify.rs | impl Sides<'_>::fn compare_outputs | 71
+function-length | crates/s2-refactor/src/verify.rs | impl Sides<'_>::fn compare_symbols | 71
+function-length | crates/s2-refactor/src/yaml.rs | fn read_flow_test | 48
+function-length | crates/s2-refactor/src/yaml.rs | fn read_list_items | 46
+function-length | crates/s2-refactor/src/yaml.rs | impl YamlText<'a>::fn find_relationships | 46
+function-length | crates/s2-refactor/src/yaml.rs | impl YamlText<'a>::fn find_table_entry_at | 41
+function-length | crates/s2-refactor/src/yaml_columns.rs | fn add_columns | 108
+function-length | crates/s2-refactor/src/yaml_columns.rs | fn describe_model | 55
+function-length | crates/s2-sourcemap/src/anchor.rs | fn anchor_literal_runs | 71
+function-length | crates/s2-sourcemap/src/lib.rs | impl SourceMap::fn from_render_spans | 64
+function-length | crates/s2-sql/src/chain.rs | fn read_word | 45
+function-length | crates/s2-sql/src/cursor.rs | fn parse_marked_attempts | 73
+function-length | crates/s2-sql/src/cursor.rs | fn read_clause | 50
+function-length | crates/s2-sql/src/cursor.rs | fn scan_enclosing_select | 44
+function-length | crates/s2-sql/src/keywords.rs | fn parse_probe | 55
+function-length | crates/s2-sql/src/routine_names.rs | fn describe_returned | 55
+function-length | crates/s2-sql/src/routine_names.rs | fn find_aliases | 44
+function-length | crates/s2-sql/src/routine_names.rs | fn find_declared_uses | 80
+function-length | crates/s2-sql/src/routine_names.rs | fn find_name_at | 63
+function-length | crates/s2-sql/src/routine_names.rs | fn find_objects | 42
+function-length | crates/s2-sql/src/routine_names.rs | fn find_routine_references | 43
+function-length | crates/s2-sql/src/routine_names.rs | fn read_relation_list | 52
+function-length | crates/s2-sql/src/routine_names.rs | fn read_relations | 41
+function-length | crates/s2-sql/src/routines.rs | fn enter_step | 63
+function-length | crates/s2-sql/src/routines.rs | fn find_pipeline_secrets | 42
+function-length | crates/s2-sql/src/routines.rs | impl Pipeline::fn find_place | 132
+function-length | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn classify | 64
+function-length | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn read_block | 64
+function-length | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn read_case | 58
+function-length | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn read_if | 61
+function-length | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn read_loop | 78
+function-length | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn read_option | 78
+function-length | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn read_pipeline | 50
+function-length | crates/s2-sql/src/skeleton.rs | fn build_tree | 62
+function-length | crates/s2-sql/src/skeleton.rs | fn find_clauses | 63
+function-length | crates/s2-sql/src/skeleton.rs | impl Builder::fn emit_query | 41
+function-length | crates/s2-sql/src/statements.rs | impl Cutter<'s>::fn read_piece | 41
+function-length | crates/s2-sql/src/syntax.rs | fn describe_syntax_problem | 81
+function-length | crates/s2-sql/src/syntax.rs | fn find_open_block | 60
+function-length | crates/s2-types/src/cards.rs | fn describe_type | 71
+function-length | crates/s2-types/src/infer.rs | fn infer | 76
+function-length | crates/s2-types/src/infer.rs | fn infer_arithmetic | 62
+function-length | crates/s2-types/src/infer.rs | fn infer_call | 45
+function-length | crates/s2-types/src/rules.rs | fn apply_rule | 284
+function-length | crates/s2-types/src/rules.rs | fn choose_common_type | 49
+function-length | crates/s2-types/src/rules.rs | fn find_rule_windows | 85
+function-length | crates/s2-types/src/types.rs | fn read_known_type | 50
+function-length | crates/s2-types/src/types.rs | fn read_wire_type | 49
+function-length | crates/s2-warehouse/src/contract.rs | fn check_cancel_from_another_thread | 42
+function-length | crates/s2-warehouse/src/guard.rs | impl fmt::Display for RefusalReason::fn fmt | 42
+complexity | bins/dbt-s2/src/check.rs | fn run_check | 25
+complexity | bins/dbt-s2/src/commands.rs | fn summarize_coverage | 19
+complexity | bins/dbt-s2/src/explain.rs | fn explain_previews | 19
+complexity | bins/dbt-s2/src/main.rs | fn run | 32
+complexity | bins/dbt-s2/src/plan.rs | fn run_plan | 28
+complexity | bins/dbt-s2/src/preview.rs | fn run_preview | 22
+complexity | bins/dbt-s2/src/relations.rs | fn read_connection | 18
+complexity | bins/dbt-s2/src/style.rs | fn run_style | 17
+complexity | bins/dbt-s2/src/sweep.rs | impl Sweeper<'_>::fn ask_everything | 23
+complexity | bins/dbt-s2/src/sweep/place.rs | fn find_context | 39
+complexity | bins/dbt-s2/src/sweep/tally.rs | impl Kind::fn name | 21
+complexity | bins/dbt-s2/src/sync.rs | fn run_sync | 16
+complexity | crates/s2-complete/src/jinja.rs | fn read_tag_text | 52
+complexity | crates/s2-complete/src/sql.rs | impl List<'_,'_>::fn gather_names | 16
+complexity | crates/s2-dbt/src/command.rs | fn plan_modified_steps | 18
+complexity | crates/s2-dbt/src/outcome.rs | impl RunFacts<'a>::fn gather_models | 16
+complexity | crates/s2-draft/src/scan.rs | fn gather_calls | 20
+complexity | crates/s2-engine/src/environment.rs | fn gather_project_files | 16
+complexity | crates/s2-engine/src/reads.rs | fn reaches_by_word | 19
+complexity | crates/s2-engine/src/settings.rs | fn drop_environment_settings | 25
+complexity | crates/s2-format/src/names.rs | fn gather_names | 47
+complexity | crates/s2-format/src/tokens.rs | fn split_template_tokens | 17
+complexity | crates/s2-functions/src/lib.rs | fn prepare_function | 21
+complexity | crates/s2-functions/src/probes.rs | fn classify_answer | 19
+complexity | crates/s2-lineage/src/expr.rs | impl Tracer<'_>::fn trace_expr | 19
+complexity | crates/s2-lineage/src/expr.rs | impl Tracer<'_>::fn trace_function | 18
+complexity | crates/s2-lineage/src/naming.rs | impl SourceText<'t>::fn split_items | 18
+complexity | crates/s2-lint/src/chunks.rs | impl Walker<'_>::fn evaluate_select | 17
+complexity | crates/s2-lint/src/chunks.rs | impl Walker<'_>::fn join_rows | 20
+complexity | crates/s2-lint/src/plan.rs | fn locate_filtered_read | 17
+complexity | crates/s2-lint/src/plan.rs | fn prepare_setup | 17
+complexity | crates/s2-lint/src/settings.rs | fn check_table_keys | 34
+complexity | crates/s2-live/src/page.rs | fn format_cell | 30
+complexity | crates/s2-live/src/statement.rs | fn resolve_statement | 19
+complexity | crates/s2-live/src/upstream.rs | fn substitute_upstream | 39
+complexity | crates/s2-lsp/src/check.rs | fn run_check | 17
+complexity | crates/s2-lsp/src/completion/cards.rs | fn describe_card | 29
+complexity | crates/s2-lsp/src/completion/items.rs | fn read_subject | 46
+complexity | crates/s2-lsp/src/hover/column.rs | fn describe_made_by_text | 16
+complexity | crates/s2-lsp/src/hover/find.rs | fn find_in_call | 19
+complexity | crates/s2-lsp/src/hover/routine.rs | fn find_routine_card | 19
+complexity | crates/s2-lsp/src/modified.rs | fn classify_by_place | 17
+complexity | crates/s2-lsp/src/names.rs | fn gather_names | 19
+complexity | crates/s2-lsp/src/protocol.rs | fn export_typescript | 64
+complexity | crates/s2-lsp/src/reading.rs | fn resolve_link | 18
+complexity | crates/s2-lsp/src/scratch.rs | fn find_file_role | 16
+complexity | crates/s2-lsp/src/server.rs | fn answer_reading_request | 29
+complexity | crates/s2-lsp/src/server.rs | fn apply_event | 26
+complexity | crates/s2-lsp/src/server.rs | fn dispatch | 74
+complexity | crates/s2-lsp/src/server.rs | fn handle_message | 61
+complexity | crates/s2-lsp/src/server.rs | fn read_refactor_ask | 18
+complexity | crates/s2-lsp/src/symbols.rs | fn read_source_lines | 18
+complexity | crates/s2-lsp/src/worker.rs | impl Worker::fn run | 17
+complexity | crates/s2-lsp/tests/hover_session.rs | fn walk_for_tokens | 23
+complexity | crates/s2-lsp/tests/live_session.rs | impl Warehouse for ShopWarehouse::fn query | 22
+complexity | crates/s2-lsp/tests/reading_session.rs | fn requests_of | 21
+complexity | crates/s2-outline/src/lexer.rs | impl Lexer<'t>::fn lex_all | 30
+complexity | crates/s2-outline/src/routines.rs | fn describe_step | 23
+complexity | crates/s2-project/src/lib.rs | impl NodeConfig::fn drop_setting | 18
+complexity | crates/s2-project/src/lib.rs | impl NodeConfig::fn read_setting | 20
+complexity | crates/s2-refactor/src/column.rs | fn find_model_other_columns | 18
+complexity | crates/s2-refactor/src/column.rs | fn find_yaml_other_columns | 17
+complexity | crates/s2-refactor/src/column.rs | fn scan_model | 24
+complexity | crates/s2-refactor/src/column.rs | fn scan_yaml | 21
+complexity | crates/s2-refactor/src/model.rs | fn plan_model_rename | 16
+complexity | crates/s2-refactor/src/project_rules/extends.rs | impl Walk::fn read_entry | 25
+complexity | crates/s2-refactor/src/project_rules/place_rules.rs | impl ValueName::fn id | 22
+complexity | crates/s2-refactor/src/project_rules/place_rules.rs | impl ValueName::fn setting | 22
+complexity | crates/s2-refactor/src/project_rules/starter.rs | fn write_option | 19
+complexity | crates/s2-refactor/src/project_rules/values.rs | impl StyleValue::fn apply | 18
+complexity | crates/s2-refactor/src/project_rules/values.rs | impl StyleValue::fn describe | 18
+complexity | crates/s2-refactor/src/project_rules/values.rs | impl StyleValue::fn name | 18
+complexity | crates/s2-refactor/src/project_rules/values.rs | impl StyleValue::fn of | 19
+complexity | crates/s2-refactor/src/qualify.rs | fn read_select | 33
+complexity | crates/s2-refactor/src/refusal.rs | fn describe_refusal | 43
+complexity | crates/s2-refactor/src/routines.rs | fn plan_declared_rename | 19
+complexity | crates/s2-refactor/src/routines.rs | fn plan_routine_rename | 22
+complexity | crates/s2-refactor/src/routines.rs | fn verify_declared | 18
+complexity | crates/s2-refactor/src/style/candidates.rs | fn find_candidates | 23
+complexity | crates/s2-refactor/src/style/casts.rs | fn read_cast_target | 35
+complexity | crates/s2-refactor/src/style/explain.rs | fn explain_style_rule | 33
+complexity | crates/s2-refactor/src/style/final_cte.rs | fn wrap_place | 16
+complexity | crates/s2-refactor/src/style/findings.rs | fn find_style_findings | 18
+complexity | crates/s2-refactor/src/style/imports.rs | fn collect_render | 20
+complexity | crates/s2-refactor/src/style/imports.rs | fn find_imports_first | 28
+complexity | crates/s2-refactor/src/style/pattern.rs | fn build_program | 18
+complexity | crates/s2-refactor/src/style/pattern/render.rs | impl Writer<'_,F>::fn write_parts | 16
+complexity | crates/s2-refactor/src/style/pattern/render.rs | impl Writer<'_,F>::fn write_tokens | 18
+complexity | crates/s2-refactor/src/style/pattern/scan.rs | fn scan | 16
+complexity | crates/s2-refactor/src/style/project_file/anchors.rs | impl Scan::fn read_line | 48
+complexity | crates/s2-refactor/src/style/project_file/custom.rs | impl Reader<'_>::fn read_custom_rule | 23
+complexity | crates/s2-refactor/src/style/project_file/options.rs | impl Reader<'_>::fn read_option | 19
+complexity | crates/s2-refactor/src/style/report.rs | fn describe_change | 44
+complexity | crates/s2-refactor/src/style/rules.rs | impl StyleRule::fn id | 27
+complexity | crates/s2-refactor/src/style/rules.rs | impl StyleRule::fn summary | 27
+complexity | crates/s2-refactor/src/style/shift.rs | fn find_lines_inside_quotes | 18
+complexity | crates/s2-refactor/src/syntax.rs | fn find_item_end | 21
+complexity | crates/s2-refactor/src/tests/renderer.rs | impl VaultRenderer::fn render_pieces | 22
+complexity | crates/s2-refactor/src/tests/vault.rs | fn read_model_line | 21
+complexity | crates/s2-refactor/src/yaml.rs | fn read_flow_test | 20
+complexity | crates/s2-refactor/src/yaml_columns.rs | fn add_columns | 17
+complexity | crates/s2-refactor/src/yaml_columns.rs | fn write_scalar | 16
+complexity | crates/s2-sql/src/cursor.rs | fn locate_slot | 19
+complexity | crates/s2-sql/src/cursor.rs | fn read_clause | 23
+complexity | crates/s2-sql/src/routine_names.rs | fn describe_returned | 20
+complexity | crates/s2-sql/src/routine_names.rs | fn find_declared_uses | 18
+complexity | crates/s2-sql/src/routine_names.rs | fn find_name_at | 23
+complexity | crates/s2-sql/src/routine_names.rs | fn read_relation_list | 16
+complexity | crates/s2-sql/src/routines.rs | impl Pipeline::fn find_place | 39
+complexity | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn classify | 17
+complexity | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn read_block | 19
+complexity | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn read_option | 17
+complexity | crates/s2-sql/src/skeleton.rs | fn build_tree | 16
+complexity | crates/s2-sql/src/statements.rs | impl Cutter<'s>::fn read_piece | 19
+complexity | crates/s2-sql/src/syntax.rs | fn describe_syntax_problem | 18
+complexity | crates/s2-sql/src/syntax.rs | fn find_open_block | 20
+complexity | crates/s2-sql/src/tests/dialect.rs | fn evaluate | 23
+complexity | crates/s2-types/src/cards.rs | fn describe_type | 20
+complexity | crates/s2-types/src/infer.rs | fn infer | 23
+complexity | crates/s2-types/src/infer.rs | fn infer_arithmetic | 27
+complexity | crates/s2-types/src/rules.rs | fn apply_rule | 148
+complexity | crates/s2-types/src/rules.rs | fn choose_common_type | 25
+complexity | crates/s2-types/src/types.rs | fn read_known_type | 34
+complexity | crates/s2-types/src/types.rs | fn read_wire_type | 33
+complexity | crates/s2-types/src/types.rs | impl fmt::Display for SqlType::fn fmt | 26
+nesting | bins/dbt-s2/src/guard_report.rs | fn check_previews | 5
+nesting | crates/s2-complete/src/jinja.rs | fn read_tag_text | 5
+nesting | crates/s2-complete/src/yaml.rs | fn find_entry_name | 5
+nesting | crates/s2-format/src/names.rs | fn changes_case | 5
+nesting | crates/s2-graph/src/index.rs | impl ProjectLineage::fn prepare_column_edges | 5
+nesting | crates/s2-lsp/src/navigate.rs | fn gather_star_sources | 5
+nesting | crates/s2-lsp/src/worker.rs | impl Worker::fn run | 5
+nesting | crates/s2-lsp/tests/completion_session.rs | fn every_place_of_a_text_with_wide_characters_gets_an_answer | 7
+nesting | crates/s2-refactor/src/column.rs | fn scan_calls | 5
+nesting | crates/s2-refactor/src/column.rs | fn scan_model | 5
+nesting | crates/s2-refactor/src/listed.rs | fn check_relationships | 6
+nesting | crates/s2-refactor/src/style/pipeline.rs | fn refactor_with | 5
+nesting | crates/s2-refactor/src/tests/everything.rs | fn every_column_of_the_fixture_renames_or_is_refused_with_a_sentence | 6
+nesting | crates/s2-sql/src/routine_names.rs | fn describe_returned | 5
+parameters | bins/dbt-s2/src/diagnose.rs | fn open_project_of | 5
+parameters | bins/dbt-s2/src/diagnose.rs | fn record_model | 5
+parameters | bins/dbt-s2/src/diagnose.rs | fn write_details | 7
+parameters | bins/dbt-s2/src/explain.rs | fn explain_previews | 6
+parameters | bins/dbt-s2/src/explain.rs | fn render_counts | 5
+parameters | bins/dbt-s2/src/plan.rs | fn print_plan | 5
+parameters | bins/dbt-s2/src/sweep.rs | fn sweep_project | 5
+parameters | bins/dbt-s2/src/sync.rs | fn report_sync | 6
+parameters | crates/s2-adbc/src/warehouse.rs | impl AdbcWarehouse::fn run_statement | 5
+parameters | crates/s2-complete/src/jinja.rs | impl List<'_,'_>::fn item | 5
+parameters | crates/s2-complete/src/sql.rs | impl List<'_,'_>::fn item | 5
+parameters | crates/s2-dbt/src/command.rs | fn plan_modified_steps | 5
+parameters | crates/s2-dbt/src/outcome.rs | fn read_run | 5
+parameters | crates/s2-dbt/src/runs.rs | impl RunEntry::fn new | 5
+parameters | crates/s2-diagnose/src/forms.rs | impl Forms<'_>::fn add | 5
+parameters | crates/s2-engine/src/project.rs | fn prepare_pass_args | 6
+parameters | crates/s2-engine/src/reads.rs | fn reaches_by_word | 5
+parameters | crates/s2-engine/src/settings.rs | fn find_origins | 5
+parameters | crates/s2-engine/src/snapshot.rs | fn prepare_render | 5
+parameters | crates/s2-engine/src/snapshot.rs | impl RenderStore::fn assemble | 5
+parameters | crates/s2-format/src/comments.rs | fn describe_word_change | 5
+parameters | crates/s2-graph/src/build.rs | fn trace_and_register_model | 5
+parameters | crates/s2-graph/src/build.rs | fn trace_model | 5
+parameters | crates/s2-graph/src/build.rs | fn trace_model_reporting | 6
+parameters | crates/s2-graph/src/build.rs | impl ProjectLineage::fn refresh_in_order | 5
+parameters | crates/s2-graph/src/turns.rs | fn trace_in_turns | 6
+parameters | crates/s2-lineage/src/expr.rs | impl Tracer<'_>::fn trace_expr_subquery | 5
+parameters | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn expand_relation | 5
+parameters | crates/s2-lineage/src/query.rs | impl Tracer<'c>::fn expand_star | 5
+parameters | crates/s2-lineage/src/shape.rs | impl ShapeBuilder::fn add_set_operation | 5
+parameters | crates/s2-lint/src/chunks.rs | fn analyze_query | 5
+parameters | crates/s2-lint/src/chunks.rs | impl Walker<'_>::fn check_match | 5
+parameters | crates/s2-lint/src/chunks.rs | impl Walker<'_>::fn join_rows | 5
+parameters | crates/s2-lint/src/plan.rs | fn locate_filtered_read | 5
+parameters | crates/s2-live/src/upstream.rs | fn substitute_upstream | 7
+parameters | crates/s2-lsp/src/buffer.rs | fn compose_buffer_diagnostics | 5
+parameters | crates/s2-lsp/src/buffer.rs | fn read_style | 6
+parameters | crates/s2-lsp/src/check.rs | fn ask_result_types | 5
+parameters | crates/s2-lsp/src/check.rs | fn locate_near | 5
+parameters | crates/s2-lsp/src/check.rs | fn locate_rejection | 5
+parameters | crates/s2-lsp/src/completion/cursor.rs | fn find_in_analysis | 5
+parameters | crates/s2-lsp/src/completion/cursor.rs | fn locate_cursor | 5
+parameters | crates/s2-lsp/src/completion/index.rs | fn describe_home_of_file | 5
+parameters | crates/s2-lsp/src/diagnostics.rs | fn hide_quoted_words | 5
+parameters | crates/s2-lsp/src/diagnostics.rs | fn locate_problem | 5
+parameters | crates/s2-lsp/src/diagnostics.rs | fn prepare_jinja_diagnostic | 5
+parameters | crates/s2-lsp/src/hover/routine.rs | fn describe_in_routine | 5
+parameters | crates/s2-lsp/src/hover/yaml.rs | fn find_in_entry | 5
+parameters | crates/s2-lsp/src/hover/yaml.rs | fn find_in_source_table | 5
+parameters | crates/s2-lsp/src/lint.rs | fn lint_buffer | 6
+parameters | crates/s2-lsp/src/lint.rs | fn prepare_chunk_plan | 5
+parameters | crates/s2-lsp/src/live.rs | fn spawn_meta_worker | 5
+parameters | crates/s2-lsp/src/navigate.rs | fn classify_item | 5
+parameters | crates/s2-lsp/src/navigate.rs | fn gather_local_uses | 5
+parameters | crates/s2-lsp/src/navigate.rs | fn gather_sources_into | 5
+parameters | crates/s2-lsp/src/navigate.rs | fn gather_star_sources | 6
+parameters | crates/s2-lsp/src/plan.rs | fn fail | 6
+parameters | crates/s2-lsp/src/plan.rs | fn run_model_plan | 5
+parameters | crates/s2-lsp/src/plan.rs | fn send_plan | 6
+parameters | crates/s2-lsp/src/preview.rs | fn spawn_live_worker | 5
+parameters | crates/s2-lsp/src/refactor/actions.rs | fn gather_refactor_actions | 5
+parameters | crates/s2-lsp/src/refactor/actions.rs | fn prepare_style_actions | 6
+parameters | crates/s2-lsp/src/refactor/mod.rs | fn answer_prepare | 5
+parameters | crates/s2-lsp/src/refactor/mod.rs | fn answer_refactor_file | 5
+parameters | crates/s2-lsp/src/refactor/mod.rs | fn answer_rename | 6
+parameters | crates/s2-lsp/src/reports.rs | fn map_range | 5
+parameters | crates/s2-lsp/src/scratch_file_run.rs | fn send_one | 5
+parameters | crates/s2-lsp/src/scratch_file_run.rs | fn tell_not_run | 5
+parameters | crates/s2-lsp/src/server.rs | fn answer_format | 5
+parameters | crates/s2-lsp/src/server.rs | fn handle_message | 5
+parameters | crates/s2-lsp/src/server.rs | fn move_links | 5
+parameters | crates/s2-lsp/src/server.rs | fn prepare_scratch_job | 6
+parameters | crates/s2-lsp/src/server.rs | fn publish_file_diagnostics | 5
+parameters | crates/s2-lsp/src/server.rs | fn run | 5
+parameters | crates/s2-refactor/src/changes.rs | impl Edit::fn replace | 5
+parameters | crates/s2-refactor/src/column.rs | fn describe_mixed_read | 5
+parameters | crates/s2-refactor/src/column.rs | fn plan_file_column_rename | 5
+parameters | crates/s2-refactor/src/column.rs | fn plan_symbol_edit | 5
+parameters | crates/s2-refactor/src/column.rs | fn scan_config_call | 5
+parameters | crates/s2-refactor/src/column.rs | fn scan_yaml_entry | 7
+parameters | crates/s2-refactor/src/find.rs | fn find_in_model_entry | 7
+parameters | crates/s2-refactor/src/inline.rs | fn gather_places | 5
+parameters | crates/s2-refactor/src/inline.rs | fn plan_name_rename | 6
+parameters | crates/s2-refactor/src/listed.rs | fn difference | 5
+parameters | crates/s2-refactor/src/listed.rs | fn difference_in | 5
+parameters | crates/s2-refactor/src/model.rs | fn scan_macro_uses | 6
+parameters | crates/s2-refactor/src/model.rs | fn scan_refs | 6
+parameters | crates/s2-refactor/src/model.rs | fn scan_yaml_names | 6
+parameters | crates/s2-refactor/src/origin.rs | fn find_star_origin | 5
+parameters | crates/s2-refactor/src/project_rules/show.rs | fn describe_overruled_changes | 5
+parameters | crates/s2-refactor/src/qualify.rs | fn read_select | 5
+parameters | crates/s2-refactor/src/routines.rs | fn plan_declared_rename | 5
+parameters | crates/s2-refactor/src/style/casts.rs | fn read_temporal_target | 5
+parameters | crates/s2-refactor/src/style/decide.rs | fn write_on | 5
+parameters | crates/s2-refactor/src/style/final_cte.rs | fn rename_place | 6
+parameters | crates/s2-refactor/src/style/hand_imports.rs | fn settle_gaps | 5
+parameters | crates/s2-refactor/src/style/imports.rs | fn collect_render | 5
+parameters | crates/s2-refactor/src/style/imports.rs | fn gather_new_entries | 5
+parameters | crates/s2-refactor/src/style/imports.rs | fn made_place | 5
+parameters | crates/s2-refactor/src/style/pipeline.rs | fn run_without | 5
+parameters | crates/s2-refactor/src/style/shift.rs | fn move_block | 5
+parameters | crates/s2-refactor/src/style/shift.rs | fn push_in_lines | 5
+parameters | crates/s2-refactor/src/style/wording.rs | fn candidate | 5
+parameters | crates/s2-refactor/src/tests/vault.rs | fn read_model_line | 7
+parameters | crates/s2-refactor/src/tests/vault.rs | fn read_source_line | 7
+parameters | crates/s2-refactor/src/thing.rs | fn plan_query_column_rename | 5
+parameters | crates/s2-refactor/src/verify.rs | fn compare_model | 6
+parameters | crates/s2-refactor/src/yaml_columns.rs | fn write_entry | 5
+parameters | crates/s2-sourcemap/src/anchor.rs | fn anchor_literal_runs | 5
+parameters | crates/s2-sourcemap/src/anchor.rs | fn find_closer | 5
+parameters | crates/s2-sql/src/routines.rs | impl Reader<'_>::fn read_routine | 5
+parameters | crates/s2-sql/src/syntax.rs | fn describe_routine_break | 5
+parameters | crates/s2-types/src/types.rs | fn read_wire_type | 5
+bool-parameter | bins/dbt-s2/src/actual.rs | fn judge_columns | 1
+bool-parameter | bins/dbt-s2/src/actual.rs | fn list_differences | 1
+bool-parameter | bins/dbt-s2/src/diagnose.rs | fn open_project_of | 1
+bool-parameter | crates/s2-dbt/src/text.rs | fn write_counts | 1
+bool-parameter | crates/s2-engine/src/reads.rs | fn prepare_listeners | 1
+bool-parameter | crates/s2-format/src/names.rs | fn read_keyword | 1
+bool-parameter | crates/s2-graph/src/turns.rs | impl Turns<'_>::fn take_turn | 1
+bool-parameter | crates/s2-lsp/src/hover/find.rs | fn find_text_subject | 1
+bool-parameter | crates/s2-lsp/src/hover/routine.rs | fn describe_in_routine | 1
+bool-parameter | crates/s2-lsp/src/modified.rs | fn reasons_of_file | 1
+bool-parameter | crates/s2-lsp/src/modified.rs | impl Found::fn add_named_row | 1
+bool-parameter | crates/s2-lsp/src/navigate.rs | fn find_references | 1
+bool-parameter | crates/s2-lsp/src/reports.rs | fn prepare_graph_node | 1
+bool-parameter | crates/s2-outline/src/colours.rs | fn colour_chain | 1
+bool-parameter | crates/s2-refactor/src/cascade.rs | fn say_how | 1
+bool-parameter | crates/s2-refactor/src/column.rs | fn describe_call_by_hand | 1
+bool-parameter | crates/s2-refactor/src/project_rules/starter.rs | fn write_list | 1
+bool-parameter | crates/s2-refactor/src/routines.rs | fn find_holders | 1
+bool-parameter | crates/s2-refactor/src/style/pattern.rs | impl Finder<'_>::fn read_match | 1
+bool-parameter | crates/s2-refactor/src/verify.rs | impl Sides<'_>::fn identify | 1
+bool-parameter | crates/s2-refactor/src/yaml_columns.rs | fn column_lines | 1
+bool-parameter | crates/s2-refactor/src/yaml_columns.rs | fn write_entry | 1
+bool-parameter | crates/s2-sourcemap/src/anchor.rs | fn find_closer | 1
+bool-parameter | crates/s2-types/src/types.rs | fn read_wire_type | 1
+string-error | bins/dbt-s2/src/actual.rs | fn parse_actual_columns | 1
+string-error | bins/dbt-s2/src/cli.rs | fn parse_rule | 1
+string-error | bins/dbt-s2/src/cli.rs | fn parse_settings | 1
+string-error | bins/dbt-s2/src/cli.rs | fn read_place | 1
+string-error | bins/dbt-s2/src/cli.rs | fn read_time | 1
+string-error | bins/dbt-s2/src/style.rs | fn write_model | 1
+string-error | crates/s2-dbt/src/command.rs | fn compose_arguments | 1
+string-error | crates/s2-dbt/src/command.rs | fn plan_modified_steps | 1
+string-error | crates/s2-lsp/src/check.rs | fn ask_result_types | 1
+string-error | crates/s2-refactor/src/style/hand_imports.rs | fn find_hand_imports | 1
+string-error | crates/s2-refactor/src/style/imports.rs | fn find_cte_head | 1
+string-error | crates/s2-refactor/src/style/imports.rs | fn find_head | 1
+string-error | crates/s2-refactor/src/style/imports.rs | fn find_new_call_head | 1
+string-error | crates/s2-refactor/src/style/sql.rs | fn try_parse_expression | 1
+string-error | crates/s2-refactor/src/style/subquery.rs | fn find_slot | 1
+string-error | crates/s2-refactor/src/style/warehouse_types.rs | impl Asker<'a>::fn ask | 1
+string-error | crates/s2-refactor/src/style/warehouse_types.rs | impl Asker<'a>::fn ask_before | 1
+string-error | crates/s2-refactor/src/style/warehouse_types.rs | impl Asker<'a>::fn compare | 1
+string-error | crates/s2-sql/src/chain.rs | fn refuse_overlong_chain | 1
+string-error | crates/s2-sql/src/statements.rs | fn parse_statement_alone | 1
+string-error | crates/s2-sql/src/statements.rs | fn parse_statement_at | 1
+string-error | crates/s2-sql/src/statements.rs | fn parse_tokens | 1
+string-error | crates/s2-sql/src/statements.rs | fn parse_within | 1
+module-header | bins/dbt-s2/src/cli.rs | - | 1
+module-header | bins/dbt-s2/src/commands.rs | - | 1
+module-header | crates/s2-sourcemap/src/anchor.rs | - | 1
+module-header | crates/s2-sql/src/text.rs | - | 1

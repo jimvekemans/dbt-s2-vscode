@@ -1,0 +1,37 @@
+[package]
+name = "kit-quality"
+description = "The Rust quality gate: file, function, complexity and style limits, ratcheted against a baseline."
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+# A workspace of its own, left out of server/Cargo.toml (see `exclude` there): it needs
+# proc-macro2's `span-locations` for line numbers, and it must run on a checkout whose git
+# dependencies are not fetched. Run it with `--manifest-path`, or through
+# server/scripts/quality-gate.sh. It ships in no package.
+[workspace]
+
+[[bin]]
+name = "quality-gate"
+path = "src/main.rs"
+
+[dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "3", default-features = false, features = ["derive", "full", "parsing", "printing", "visit"] }
+thiserror = "2"
+
+# The same lints as server/Cargo.toml's [workspace.lints].
+[lints.rust]
+unsafe_code = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+fn_params_excessive_bools = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+# Parsing 227,000 lines of Rust with an unoptimised syn takes several times as long.
+[profile.dev.package."*"]
+opt-level = 3

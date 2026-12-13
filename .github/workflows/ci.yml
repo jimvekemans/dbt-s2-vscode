@@ -3,7 +3,7 @@ name: ci
 # What a change has to pass before it is merged: four lanes that run side by side, no secrets.
 #   extension  the TypeScript client: build, typecheck, unit tests
 #   rust-fast  rustfmt, matching versions, current third-party notices, shellcheck
-#   rust       clippy, the workspace tests, then the dbt-s2 binary on the CLI smoke and break-it suites
+#   rust       the quality gate, clippy, the workspace tests, then the dbt-s2 binary on the CLI smoke and break-it suites
 #   dco        every commit of the pull request carries a Signed-off-by line (git commit -s)
 # Each lane runs the commands CONTRIBUTING.md lists, so a red lane reproduces on a laptop.
 # Left out on purpose: scripts/e2e.sh, which needs the packaged server (about an hour).
@@ -118,6 +118,21 @@ jobs:
           workspaces: server
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      # A package of its own (crates/kit-quality, on syn alone): it needs neither the workspace build
+      # nor its git dependencies, so it comes first and a worse tree fails within a minute.
+      - name: Quality gate
+        working-directory: server
+        run: scripts/quality-gate.sh
+
+      # Left out of --workspace, so its own fmt, clippy and tests run here.
+      - name: Quality gate, its own fmt, clippy and tests
+        working-directory: server
+        run: |
+          manifest=crates/kit-quality/Cargo.toml
+          cargo fmt --manifest-path "$manifest" -- --check
+          env -u TMPDIR cargo clippy --manifest-path "$manifest" --all-targets -- -D warnings
+          env -u TMPDIR cargo test --manifest-path "$manifest"
 
       - name: clippy
         working-directory: server
