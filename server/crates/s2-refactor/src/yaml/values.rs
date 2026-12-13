@@ -9,7 +9,8 @@ use super::scalar::{
     decode_block, decode_double_quoted, decode_plain, decode_single_quoted,
     read_block_header,
 };
-use super::{YamlText, key_of, starts_a_value_with_anchor, unquote};
+use super::sections::starts_a_value_with_anchor;
+use super::{YamlText, key_of, unquote};
 
 /// How the value of a key is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

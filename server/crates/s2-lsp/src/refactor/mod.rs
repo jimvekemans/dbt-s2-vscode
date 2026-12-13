@@ -5,6 +5,7 @@
 //! the saved project, and the crate refuses it while a file it changes is not saved.
 
 mod actions;
+mod authoring;
 mod edits;
 mod ports;
 
@@ -27,15 +28,14 @@ use s2_sql::SqlText;
 use serde::Serialize;
 
 use crate::analysis::{Analysis, BufferIndex, ProjectIndex};
-use crate::docs::{self, DocsRequest};
 use crate::paths::path_from_uri;
 use crate::preview::LiveConnection;
-use crate::protocol::{
-    ChangePlacesParams, DescribeParams, ModelDocsParams, PlanSourcesParams, PlannedEdit,
-};
-use crate::sources::{self, ConvertRequest, ConvertTarget};
+use crate::protocol::{ChangePlacesParams, PlannedEdit};
+use crate::sources;
 use crate::style::StyleState;
 
+use authoring::answer_authoring;
+pub(crate) use authoring::{AuthoringAsk, is_authoring_request};
 pub(crate) use edits::{Confirmation, prepare_change_places, prepare_workspace_edit};
 pub use ports::{EditorFiles, EngineRenderer, ScreenText, list_project_files};
 pub(crate) use ports::{editor_range_of, is_saved_text, offset_of_editor_position};
@@ -87,16 +87,8 @@ pub(crate) enum RefactorAsk {
         fixes: Vec<CodeActionOrCommand>,
         turn_offs: Vec<CodeActionOrCommand>,
     },
-    /// The tables the project reads that no YAML declares.
-    MissingSources,
-    /// The edit of the sources files that declares these tables.
-    PlanSources(PlanSourcesParams),
-    /// The tables of a file written as `ref()` and `source()`.
-    Convert(ConvertTarget),
-    /// What the Documentation tab shows of a model.
-    ModelDocs(ModelDocsParams),
-    /// The edit that writes the descriptions a person typed in the tab.
-    Describe(DescribeParams),
+    /// What an authoring panel asks: sources, a file as a model, documentation.
+    Authoring(AuthoringAsk),
 }
 
 /// Which requests a newer one cancels.
@@ -120,11 +112,7 @@ impl RefactorAsk {
             RefactorAsk::RenameFiles(_) => "willRenameFiles",
             RefactorAsk::CodeActions { .. } => "codeAction",
             RefactorAsk::File { .. } => "refactorFile",
-            RefactorAsk::MissingSources => "missingSources",
-            RefactorAsk::PlanSources(_) => "planSources",
-            RefactorAsk::Convert(_) => "convertToModel",
-            RefactorAsk::ModelDocs(_) => "modelDocs",
-            RefactorAsk::Describe(_) => "describe",
+            RefactorAsk::Authoring(ask) => ask.describe(),
         }
     }
 
@@ -136,11 +124,33 @@ impl RefactorAsk {
             RefactorAsk::RenameFiles(_) => RefactorKind::RenameFiles,
             RefactorAsk::CodeActions { .. } => RefactorKind::CodeActions,
             RefactorAsk::File { .. } => RefactorKind::File,
-            RefactorAsk::MissingSources | RefactorAsk::PlanSources(_) => {
-                RefactorKind::Sources
+            RefactorAsk::Authoring(ask) => ask.kind(),
+        }
+    }
+
+    /// Whether the answer reads the files of the project as saved, which a save that the
+    /// worker has not read yet would make wrong.
+    fn reads_project(&self) -> bool {
+        match self {
+            RefactorAsk::Rename { .. } | RefactorAsk::RenameFiles(_) => true,
+            RefactorAsk::Authoring(ask) => ask.reads_project(),
+            RefactorAsk::PrepareRename { .. }
+            | RefactorAsk::File { .. }
+            | RefactorAsk::CodeActions { .. } => false,
+        }
+    }
+
+    /// The file the ask is about, when it is about one.
+    fn find_file(&self) -> Option<&str> {
+        match self {
+            RefactorAsk::PrepareRename { uri, .. }
+            | RefactorAsk::Rename { uri, .. } => Some(uri.as_str()),
+            RefactorAsk::CodeActions { params, .. } => {
+                Some(params.text_document.uri.as_str())
             }
-            RefactorAsk::Convert(_) => RefactorKind::Convert,
-            RefactorAsk::ModelDocs(_) | RefactorAsk::Describe(_) => RefactorKind::Docs,
+            RefactorAsk::File { uri } => Some(uri.as_str()),
+            RefactorAsk::Authoring(ask) => ask.find_file(),
+            RefactorAsk::RenameFiles(_) => None,
         }
     }
 }
@@ -231,49 +241,12 @@ pub(crate) fn answer_refactor(
         .collect();
     let files = EditorFiles::new(&index.root, screens, index.project_folders());
     let unsaved = files.gather_unsaved();
-    let reads_project = matches!(
-        job.ask,
-        RefactorAsk::Rename { .. }
-            | RefactorAsk::RenameFiles(_)
-            | RefactorAsk::MissingSources
-            | RefactorAsk::Convert(ConvertTarget::File { .. })
-    );
-    if reads_project && let Some(file) = find_unread_save(index, &files, &unsaved) {
-        let sentence = format!(
-            "{} changed since dbt S2 last read the project. Try again once it is read.",
-            file.display()
-        );
-        return match job.ask {
-            RefactorAsk::RenameFiles(_) => RefactorOutcome {
-                messages: vec![format!(
-                    "No ref was changed for this rename: {sentence}"
-                )],
-                ..RefactorOutcome::answer(job.id.clone(), serde_json::Value::Null)
-            },
-            RefactorAsk::Convert(_) => RefactorOutcome::answer(
-                job.id.clone(),
-                sources::refuse_convert(sentence),
-            ),
-            _ => RefactorOutcome::refuse_with(job.id.clone(), sentence),
-        };
+    if job.ask.reads_project()
+        && let Some(file) = find_unread_save(index, &files, &unsaved)
+    {
+        return refuse_unread_save(job, &file);
     }
-    let request_file = match &job.ask {
-        RefactorAsk::PrepareRename { uri, .. } | RefactorAsk::Rename { uri, .. } => {
-            Some(uri.as_str())
-        }
-        RefactorAsk::CodeActions { params, .. } => {
-            Some(params.text_document.uri.as_str())
-        }
-        RefactorAsk::File { uri }
-        | RefactorAsk::Convert(ConvertTarget::File { uri }) => Some(uri.as_str()),
-        RefactorAsk::RenameFiles(_)
-        | RefactorAsk::MissingSources
-        | RefactorAsk::PlanSources(_)
-        | RefactorAsk::ModelDocs(_)
-        | RefactorAsk::Describe(_)
-        | RefactorAsk::Convert(ConvertTarget::Scratch { .. }) => None,
-    };
-    let screen_model = match request_file {
+    let screen_model = match job.ask.find_file() {
         Some(uri) => match prepare_screen_model(job, index, &renderer, uri) {
             Ok(model) => model,
             Err(refusal) => return answer_unreadable(job, &refusal),
@@ -325,35 +298,29 @@ pub(crate) fn answer_refactor(
         RefactorAsk::File { uri } => {
             answer_refactor_file(job, &world, &files, uri, style)
         }
-        RefactorAsk::MissingSources => RefactorOutcome::answer(
-            job.id.clone(),
-            sources::answer_missing_sources(&world, &files),
-        ),
-        RefactorAsk::PlanSources(params) => RefactorOutcome::answer(
-            job.id.clone(),
-            sources::answer_plan_sources(&world, &files, params),
-        ),
-        RefactorAsk::Convert(target) => {
-            let request = ConvertRequest {
-                world: &world,
-                files: &files,
-                index,
-                target,
-            };
-            RefactorOutcome::answer(job.id.clone(), sources::answer_convert(&request))
-        }
-        RefactorAsk::ModelDocs(params) => RefactorOutcome::answer(
-            job.id.clone(),
-            docs::answer_model_docs(&DocsRequest::new(&world, &files, job), params),
-        ),
-        RefactorAsk::Describe(params) => RefactorOutcome::answer(
-            job.id.clone(),
-            docs::answer_describe(&DocsRequest::new(&world, &files, job), params),
-        ),
+        RefactorAsk::Authoring(ask) => answer_authoring(job, ask, &world, &files),
     };
     match renderer.is_cancelled() {
         true => RefactorOutcome::cancelled(job.id.clone()),
         false => outcome,
+    }
+}
+
+/// What an ask that reads the saved project answers when a save has not been read yet.
+fn refuse_unread_save(job: &RefactorJob, file: &Path) -> RefactorOutcome {
+    let sentence = format!(
+        "{} changed since dbt S2 last read the project. Try again once it is read.",
+        file.display()
+    );
+    match &job.ask {
+        RefactorAsk::RenameFiles(_) => RefactorOutcome {
+            messages: vec![format!("No ref was changed for this rename: {sentence}")],
+            ..RefactorOutcome::answer(job.id.clone(), serde_json::Value::Null)
+        },
+        RefactorAsk::Authoring(ask) => {
+            RefactorOutcome::of(ask.refuse(job.id.clone(), sentence))
+        }
+        _ => RefactorOutcome::refuse_with(job.id.clone(), sentence),
     }
 }
 
@@ -383,7 +350,7 @@ fn answer_unreadable(job: &RefactorJob, refusal: &Refusal) -> RefactorOutcome {
             let all: Vec<_> = fixes.iter().chain(turn_offs).cloned().collect();
             RefactorOutcome::answer(job.id.clone(), all)
         }
-        RefactorAsk::Convert(_) => {
+        RefactorAsk::Authoring(AuthoringAsk::Convert(_)) => {
             RefactorOutcome::answer(job.id.clone(), sources::refuse_unreadable(refusal))
         }
         _ => RefactorOutcome::refuse(job.id.clone(), refusal),

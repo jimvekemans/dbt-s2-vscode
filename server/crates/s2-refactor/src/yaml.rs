@@ -2,7 +2,9 @@
 //! list columns, the tests that name them. Line by line, as the files are written:
 //! block style, lists in blocks or in brackets, names plain or quoted.
 
+mod config;
 mod scalar;
+mod sections;
 mod values;
 
 use std::ops::Range;
@@ -12,6 +14,7 @@ use s2_sql::TextSpan;
 
 use crate::names::{find_words, same_column};
 
+pub(crate) use config::find_config_items;
 pub(crate) use scalar::{
     BlockAllowed, DescriptionForm, find_description_form, indent_lines,
     write_description_key,
@@ -458,123 +461,6 @@ impl<'a> YamlText<'a> {
         Some(end.map_or(first, |index| index + 1))
     }
 
-    /// The lines of a top-level section, its `section:` line first.
-    pub fn find_section_block(&self, section: &str) -> Option<Range<usize>> {
-        let (first, last) = self.find_section(section)?;
-        Some(first - 1..last)
-    }
-
-    /// The line of the top-level `section:` and what is written after its colon.
-    pub fn find_section_value(&self, section: &str) -> Option<(usize, &'a str)> {
-        let (first, _) = self.find_section(section)?;
-        let code = self.code(first - 1);
-        let value = code.split_once(':').map_or("", |(_, value)| value.trim());
-        Some((first - 1, value))
-    }
-
-    /// The names of the items of a top-level section, in the order they are written.
-    pub fn find_item_names(&self, section: &str) -> Vec<String> {
-        match self.find_section(section) {
-            Some((first, last)) => self.find_item_names_in(first..last),
-            None => Vec::new(),
-        }
-    }
-
-    /// The names of the items that start at the indent of the first one of `within`.
-    pub fn find_item_names_in(&self, within: Range<usize>) -> Vec<String> {
-        let mut item_indent: Option<usize> = None;
-        let mut names = Vec::new();
-        for index in within.filter(|index| !self.is_blank(*index)) {
-            let Some(item) = self.code(index).strip_prefix("- ") else {
-                continue;
-            };
-            let indent = *item_indent.get_or_insert(self.indent(index));
-            if self.indent(index) != indent {
-                continue;
-            }
-            if let Some((name, _)) = read_name(item) {
-                names.push(name.to_string());
-            }
-        }
-        names
-    }
-
-    /// The line after the last line of `lines` that is not blank.
-    pub fn find_content_end(&self, lines: Range<usize>) -> usize {
-        let start = lines.start;
-        let last = lines.rev().find(|index| !self.is_blank(*index));
-        last.map_or(start, |index| index + 1)
-    }
-
-    /// The indent of the first list item of the file, whatever section it is in.
-    pub fn find_first_item_indent(&self) -> Option<usize> {
-        (0..self.lines.len())
-            .find(|index| self.code(*index).starts_with("- "))
-            .map(|index| self.indent(index))
-    }
-
-    /// The line of the `tables:` key of a source's entry, at the entry's key indent.
-    pub fn find_tables_key(&self, entry: &Range<usize>) -> Option<usize> {
-        let indent = self.find_key_indent(entry);
-        entry.clone().find(|index| {
-            self.indent(*index) == indent && key_of(self.code(*index)) == Some("tables")
-        })
-    }
-
-    /// What is written after `key:` in an entry, unquoted; the entry's own keys only.
-    pub fn find_key_text(&self, entry: &Range<usize>, key: &str) -> Option<String> {
-        let indent = self.find_key_indent(entry);
-        let line = entry.clone().find(|index| {
-            self.indent(*index) == indent && key_of(self.code(*index)) == Some(key)
-        })?;
-        let value = self.code(line).split_once(':')?.1.trim();
-        let text = unquote(value).unwrap_or(value);
-        (!text.is_empty()).then(|| text.to_string())
-    }
-
-    /// Whether the entry is written in braces: `- {name: raw, tables: []}`.
-    pub fn is_written_in_braces(&self, entry: &Range<usize>) -> bool {
-        self.code(entry.start)
-            .strip_prefix("- ")
-            .is_some_and(|item| item.trim_start().starts_with('{'))
-    }
-
-    /// Whether a value of these lines starts with an anchor (`&name`) or an alias
-    /// (`*name`), the merge key's included.
-    pub fn has_anchor_or_alias(&self, lines: Range<usize>) -> bool {
-        lines
-            .into_iter()
-            .any(|index| starts_a_value_with_anchor(self.code(index)))
-    }
-
-    /// What is written after the colon of the line `index`, before a comment.
-    pub fn find_value_of(&self, index: usize) -> &'a str {
-        self.code(index)
-            .split_once(':')
-            .map_or("", |(_, value)| value.trim())
-    }
-
-    /// The indent of the first line of `lines` that is not blank.
-    pub fn find_block_indent(&self, lines: Range<usize>) -> Option<usize> {
-        lines
-            .into_iter()
-            .find(|index| !self.is_blank(*index))
-            .map(|index| self.indent(index))
-    }
-
-    /// Whether the entry has the key among its own, whatever is written after it.
-    pub fn has_key(&self, entry: &Range<usize>, key: &str) -> bool {
-        let indent = self.find_key_indent(entry);
-        entry.clone().any(|index| {
-            self.indent(index) == indent && key_of(self.code(index)) == Some(key)
-        })
-    }
-
-    /// The key a line writes after its indent, as `key` of `key: value`.
-    pub fn find_key_of_line(&self, index: usize) -> Option<&'a str> {
-        key_of(self.code(index))
-    }
-
     /// The indent of the items of the section.
     pub fn find_item_indent(&self, section: &str) -> Option<usize> {
         let (first, last) = self.find_section(section)?;
@@ -654,21 +540,6 @@ impl<'a> YamlText<'a> {
             .find(|index| !self.is_blank(*index))
             .map_or(0, |index| self.indent(index))
     }
-}
-
-/// Whether a line writes a value that starts with `&anchor` or `*alias`.
-fn starts_a_value_with_anchor(code: &str) -> bool {
-    let mut rest = code.trim_start();
-    while let Some(after) = rest.strip_prefix("- ") {
-        rest = after.trim_start();
-    }
-    let value = match key_of(rest) {
-        Some(key) => rest[key.len() + 1..].trim_start(),
-        None => rest,
-    };
-    value.strip_prefix(['&', '*']).is_some_and(|after| {
-        after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
-    })
 }
 
 /// A properties file: `.yml` or `.yaml`.
@@ -887,76 +758,4 @@ pub(crate) fn find_column_entry<'e>(
     columns
         .iter()
         .find(|entry| same_column(&entry.name, column))
-}
-
-/// The columns the key settings of the `config()` call of a template list.
-pub(crate) fn find_config_items(template: &str) -> Vec<KeyItem> {
-    let mut items = Vec::new();
-    for tag in s2_draft::scan_jinja(template).tags {
-        for called in tag.calls.iter().filter(|called| called.name == "config") {
-            let call = &template[called.at.start..called.call.end];
-            for key in KEY_SETTINGS {
-                let Some(value_at) = find_config_value(call, key) else {
-                    continue;
-                };
-                let value = read_config_value(&call[value_at..]);
-                read_list_items(value, called.at.start + value_at, key, &mut items);
-            }
-            if let Some(value_at) = find_config_value(call, "indexes") {
-                let value = read_config_value(&call[value_at..]);
-                read_index_columns(value, called.at.start + value_at, &mut items);
-            }
-        }
-    }
-    items
-}
-
-/// The names of `'columns': [...]` in the value of `indexes=`, written at `at`.
-fn read_index_columns(value: &str, at: usize, items: &mut Vec<KeyItem>) {
-    for found in crate::names::find_words(value, "columns") {
-        let rest = &value[found + "columns".len()..];
-        let rest = rest.strip_prefix(['\'', '"']).unwrap_or(rest);
-        let Some(after) = rest.trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let list = after.trim_start();
-        let list_at = value.len() - list.len();
-        let Some(close) = list.starts_with('[').then(|| list.find(']')).flatten()
-        else {
-            continue;
-        };
-        read_list_items(&list[..=close], at + list_at, "indexes", items);
-    }
-}
-
-/// Where the value of `key=` starts in the text of a call.
-fn find_config_value(call: &str, key: &str) -> Option<usize> {
-    for at in crate::names::find_words(call, key) {
-        let rest = &call[at + key.len()..];
-        let trimmed = rest.trim_start();
-        if let Some(value) = trimmed.strip_prefix('=')
-            && !value.starts_with('=')
-        {
-            return Some(call.len() - value.len());
-        }
-    }
-    None
-}
-
-/// The value up to the `,` or `)` that ends it, outside quotes and brackets.
-fn read_config_value(rest: &str) -> &str {
-    let mut depth = 0usize;
-    let mut quote: Option<char> = None;
-    for (offset, character) in rest.char_indices() {
-        match (quote, character) {
-            (Some(open), _) if character == open => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(character),
-            (None, '(' | '[' | '{') => depth += 1,
-            (None, ')' | ']' | '}') if depth > 0 => depth -= 1,
-            (None, ',' | ')') if depth == 0 => return &rest[..offset],
-            _ => {}
-        }
-    }
-    rest
 }

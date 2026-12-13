@@ -133,26 +133,32 @@ fn fold_break(text: &mut String, kept: usize, chars: &mut Peekable<Chars>) {
     }
 }
 
+/// The characters a backslash and one letter stand for in a double-quoted scalar.
+const LETTER_ESCAPES: [(char, char); 18] = [
+    ('0', '\0'),
+    ('a', '\u{7}'),
+    ('b', '\u{8}'),
+    ('t', '\t'),
+    ('\t', '\t'),
+    ('n', '\n'),
+    ('v', '\u{b}'),
+    ('f', '\u{c}'),
+    ('r', '\r'),
+    ('e', '\u{1b}'),
+    (' ', ' '),
+    ('"', '"'),
+    ('/', '/'),
+    ('\\', '\\'),
+    ('N', '\u{85}'),
+    ('_', '\u{a0}'),
+    ('L', '\u{2028}'),
+    ('P', '\u{2029}'),
+];
+
 /// One escape of a double-quoted scalar, the backslash read already.
 fn read_escape(chars: &mut Peekable<Chars>, text: &mut String) -> Option<()> {
-    let written = match chars.next()? {
-        '0' => '\0',
-        'a' => '\u{7}',
-        'b' => '\u{8}',
-        't' | '\t' => '\t',
-        'n' => '\n',
-        'v' => '\u{b}',
-        'f' => '\u{c}',
-        'r' => '\r',
-        'e' => '\u{1b}',
-        ' ' => ' ',
-        '"' => '"',
-        '/' => '/',
-        '\\' => '\\',
-        'N' => '\u{85}',
-        '_' => '\u{a0}',
-        'L' => '\u{2028}',
-        'P' => '\u{2029}',
+    let marker = chars.next()?;
+    let written = match marker {
         'x' => read_code_point(chars, 2)?,
         'u' => read_code_point(chars, 4)?,
         'U' => read_code_point(chars, 8)?,
@@ -161,10 +167,17 @@ fn read_escape(chars: &mut Peekable<Chars>, text: &mut String) -> Option<()> {
             while chars.next_if(|next| matches!(next, ' ' | '\t')).is_some() {}
             return Some(());
         }
-        _ => return None,
+        letter => find_letter_escape(letter)?,
     };
     text.push(written);
     Some(())
+}
+
+fn find_letter_escape(letter: char) -> Option<char> {
+    LETTER_ESCAPES
+        .iter()
+        .find(|(marker, _)| *marker == letter)
+        .map(|(_, written)| *written)
 }
 
 fn read_code_point(chars: &mut Peekable<Chars>, digits: usize) -> Option<char> {

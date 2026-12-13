@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use lsp_types::{
-    CodeAction, CodeActionKind, Command, Diagnostic, DiagnosticSeverity, NumberOrString,
+    CodeAction, CodeActionKind, CodeActionParams, Command, Diagnostic,
+    DiagnosticSeverity, NumberOrString,
 };
 use s2_refactor::{
     ChangeSet, Conversion, MissingKind, MissingSource, ProjectFiles, ReadPlace,
@@ -295,10 +296,12 @@ pub(crate) fn refuse_unreadable(refusal: &Refusal) -> ConvertToModelResult {
 pub(crate) fn prepare_add_source_actions(
     world: &World,
     text: &str,
-    diagnostics: &[Diagnostic],
+    params: &CodeActionParams,
 ) -> Vec<CodeAction> {
     let default_database = &world.project.snapshot.default_database.0;
-    diagnostics
+    params
+        .context
+        .diagnostics
         .iter()
         .filter(|diagnostic| is_unknown_table_without_fix(diagnostic))
         .filter_map(|diagnostic| {

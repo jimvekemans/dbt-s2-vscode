@@ -17,6 +17,7 @@ use s2_refactor::{
 use crate::protocol::command;
 use crate::refactor::edits::{Confirmation, prepare_workspace_edit};
 use crate::refactor::ports::{EditorFiles, offset_of_editor_position};
+use crate::sources;
 use crate::style::{StyleState, find_style_rule};
 
 /// Sentences that say a change has nothing to do at the place: no action at all.
@@ -67,7 +68,6 @@ pub fn gather_refactor_actions(
         false => Unasked::AtPlace,
     };
     let yaml_codes = &["yaml-column", "contract-column"][..];
-    let extension = relative.extension().and_then(|ext| ext.to_str());
     let mut actions = Vec::new();
     let mut add = |unasked: Unasked, codes: &[&str], plan: &dyn Fn() -> Offer| {
         let ask = Ask::read(params, unasked, codes);
@@ -75,7 +75,7 @@ pub fn gather_refactor_actions(
             actions.extend(prepare_action(plan(), files, ask));
         }
     };
-    match extension {
+    match relative.extension().and_then(|ext| ext.to_str()) {
         Some("sql") => {
             let Some(model) = find_model_of_file(world, relative) else {
                 return Vec::new();
@@ -92,11 +92,7 @@ pub fn gather_refactor_actions(
             actions.extend(prepare_style_actions(
                 world, files, relative, params, &text, styled,
             ));
-            actions.extend(crate::sources::prepare_add_source_actions(
-                world,
-                &text,
-                &params.context.diagnostics,
-            ));
+            actions.extend(sources::prepare_add_source_actions(world, &text, params));
         }
         Some("yml" | "yaml") => {
             let model = find_model_entry_at(&text, offset)

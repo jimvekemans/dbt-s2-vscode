@@ -1,7 +1,8 @@
 //! Convert to dbt Model: the tables a file names by hand are written as `ref()` and
 //! `source()`, and the result is proven by rendering it again.
 
-use std::ops::ControlFlow;
+mod relation_form;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
@@ -13,11 +14,10 @@ use s2_draft::{
 use s2_graph::IndexedProject;
 use s2_lineage::{LineageContext, SymbolKind, SymbolTarget, trace_query};
 use s2_project::{CompiledRender, NodeKind, ProjectNode};
-use s2_sql::sqlparser::ast::{Ident, ObjectName, ObjectNamePart, VisitMut, VisitorMut};
 use s2_sql::sqlparser::tokenizer::Token;
 use s2_sql::{
     Query, SqlText, Statement, StatementOutcome, TextSpan, locate_span, locate_tokens,
-    parse_statements, parse_statements_tolerantly,
+    parse_statements_tolerantly,
 };
 
 use crate::World;
@@ -27,6 +27,7 @@ use crate::hand_reads::{HandRead, gather_hand_reads, is_same_relation};
 use crate::refusal::Refusal;
 use crate::style::Likeness;
 use crate::view::{ModelView, RenderView};
+use relation_form::{compare_in_relation_form, read_in_relation_form};
 
 /// How many places were written as each call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -443,70 +444,6 @@ fn compare_renders(
     Ok(())
 }
 
-/// Whether the SQL before and after is one tree once every name of a relation is
-/// written in full, without quotes: a name without a database has the default one.
-fn compare_in_relation_form(
-    default_database: &str,
-    before: &str,
-    after: &str,
-) -> Likeness {
-    let (Some(before), Some(after)) = (
-        read_in_relation_form(default_database, before),
-        read_in_relation_form(default_database, after),
-    ) else {
-        return Likeness::Unreadable;
-    };
-    match before == after {
-        true => Likeness::Same,
-        false => Likeness::Differs,
-    }
-}
-
-fn read_in_relation_form(default_database: &str, sql: &str) -> Option<Vec<Statement>> {
-    let parsed = parse_statements(sql);
-    if !parsed.problems.is_empty() {
-        return None;
-    }
-    let mut trees: Vec<Statement> = parsed
-        .statements
-        .into_iter()
-        .map(|parsed| parsed.statement)
-        .collect();
-    for tree in &mut trees {
-        let _ = tree.visit(&mut RelationForm { default_database });
-    }
-    Some(trees)
-}
-
-/// The name of a relation in full: its parts with no quotes, the database first. The
-/// case of a name stays: SingleStore compares table names exactly.
-struct RelationForm<'d> {
-    default_database: &'d str,
-}
-
-impl VisitorMut for RelationForm<'_> {
-    type Break = ();
-
-    fn pre_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<()> {
-        let mut parts: Vec<Ident> = relation
-            .0
-            .iter()
-            .filter_map(|part| match part {
-                ObjectNamePart::Identifier(ident) => Some(Ident::new(&ident.value)),
-                _ => None,
-            })
-            .collect();
-        if parts.len() != relation.0.len() {
-            return ControlFlow::Continue(());
-        }
-        if parts.len() == 1 {
-            parts.insert(0, Ident::new(self.default_database));
-        }
-        relation.0 = parts.into_iter().map(ObjectNamePart::Identifier).collect();
-        ControlFlow::Continue(())
-    }
-}
-
 /// Scratch SQL as the text of a model: one select, its tables written as calls, its
 /// closing `;` gone.
 pub fn plan_convert_scratch(
@@ -653,10 +590,15 @@ fn gather_scratch_reads(
     let Ok(lineage) = traced else {
         return Vec::new();
     };
-    let produced = scratch.map.produced_spans();
+    let places = ScratchPlaces {
+        sql: &sql,
+        scratch,
+        text,
+        produced: scratch.map.produced_spans(),
+    };
     let mut reads: Vec<HandRead> = Vec::new();
     for symbol in &lineage.symbols {
-        let read = read_scratch_symbol(symbol, &sql, scratch, text, &produced);
+        let read = places.read_symbol(symbol);
         if let Some(read) =
             read.filter(|read| !reads.iter().any(|known| known.span == read.span))
         {
@@ -667,34 +609,42 @@ fn gather_scratch_reads(
     reads
 }
 
-/// The table a symbol names, when its name stands in the text as written.
-fn read_scratch_symbol(
-    symbol: &s2_lineage::Symbol,
-    sql: &SqlText,
-    scratch: &ScratchText,
-    text: &str,
-    produced: &[TextSpan],
-) -> Option<HandRead> {
-    if symbol.kind != SymbolKind::Relation {
-        return None;
+/// Where a table stands in a scratch text: in the SQL the project reads, and in the text
+/// as it was written.
+struct ScratchPlaces<'a> {
+    sql: &'a SqlText,
+    scratch: &'a ScratchText,
+    text: &'a str,
+    /// What the scratch text made up, in the SQL the project reads: no table of the
+    /// person's.
+    produced: Vec<TextSpan>,
+}
+
+impl ScratchPlaces<'_> {
+    /// The table a symbol names, when its name stands in the text as written.
+    fn read_symbol(&self, symbol: &s2_lineage::Symbol) -> Option<HandRead> {
+        if symbol.kind != SymbolKind::Relation {
+            return None;
+        }
+        let SymbolTarget::Relation(relation) = symbol.targets.first()? else {
+            return None;
+        };
+        let at = locate_span(self.sql, symbol.at)?;
+        if self
+            .produced
+            .iter()
+            .any(|span| span.start < at.end && at.start < span.end)
+        {
+            return None;
+        }
+        let span = self.scratch.map.locate_in_original(at);
+        let written = self.sql.slice(at);
+        (self.text.get(span.start..span.end) == Some(written)).then(|| HandRead {
+            relation: relation.clone(),
+            span,
+            written: written.to_string(),
+        })
     }
-    let SymbolTarget::Relation(relation) = symbol.targets.first()? else {
-        return None;
-    };
-    let at = locate_span(sql, symbol.at)?;
-    if produced
-        .iter()
-        .any(|span| span.start < at.end && at.start < span.end)
-    {
-        return None;
-    }
-    let span = scratch.map.locate_in_original(at);
-    let written = sql.slice(at);
-    (text.get(span.start..span.end) == Some(written)).then(|| HandRead {
-        relation: relation.clone(),
-        span,
-        written: written.to_string(),
-    })
 }
 
 /// The text with the places written, the `;` gone, one line end at the end.
