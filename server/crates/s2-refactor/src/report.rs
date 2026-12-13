@@ -119,6 +119,10 @@ fn describe_proof(changes: &ChangeSet) -> Option<String> {
              places."
                 .to_string()
         }
+        Proof::SameQuery => {
+            "Proven: every render of the model compiles to the same query as before."
+                .to_string()
+        }
         Proof::FoundByName { what } => format!("Found by name, not proven: {what}"),
         Proof::RoutineReadAgain => {
             "Proven: the routine was read again with the edits. Every name reads what it \

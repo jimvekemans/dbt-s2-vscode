@@ -1,6 +1,6 @@
 //! The problems a user reads while typing: syntax, names of columns and tables, and
-//! models read without `ref()` (pure: text and what the project knows in, problems
-//! out).
+//! models and sources read without `ref()` and `source()` (pure: text and what the
+//! project knows in, problems out).
 
 mod forms;
 mod functions;
@@ -29,6 +29,7 @@ pub enum ProblemCode {
     AmbiguousColumn,
     UnknownTable,
     NotARef,
+    NotASource,
     Jinja,
     UnsupportedFunction,
     ArgumentCount,
@@ -36,12 +37,13 @@ pub enum ProblemCode {
 }
 
 impl ProblemCode {
-    pub const ALL: [ProblemCode; 9] = [
+    pub const ALL: [ProblemCode; 10] = [
         ProblemCode::SqlSyntax,
         ProblemCode::UnknownColumn,
         ProblemCode::AmbiguousColumn,
         ProblemCode::UnknownTable,
         ProblemCode::NotARef,
+        ProblemCode::NotASource,
         ProblemCode::Jinja,
         ProblemCode::UnsupportedFunction,
         ProblemCode::ArgumentCount,
@@ -55,6 +57,7 @@ impl ProblemCode {
             ProblemCode::AmbiguousColumn => "ambiguous-column",
             ProblemCode::UnknownTable => "unknown-table",
             ProblemCode::NotARef => "not-a-ref",
+            ProblemCode::NotASource => "not-a-source",
             ProblemCode::Jinja => "jinja",
             ProblemCode::UnsupportedFunction => "unsupported-function",
             ProblemCode::ArgumentCount => "argument-count",
@@ -84,6 +87,9 @@ impl ProblemCode {
             }
             ProblemCode::NotARef => {
                 "a model read by its table name instead of through ref()"
+            }
+            ProblemCode::NotASource => {
+                "a source table read by its table name instead of through source()"
             }
             ProblemCode::Jinja => "a Jinja tag that is not complete or does not render",
             ProblemCode::UnsupportedFunction => {

@@ -381,6 +381,21 @@
         "icon": "$(book)"
       },
       {
+        "command": "dbtS2.addMissingSources",
+        "title": "Add Missing Sources",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.addSource",
+        "title": "Add Source…",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.convertToModel",
+        "title": "Convert to dbt Model",
+        "category": "dbt S2"
+      },
+      {
         "command": "dbtS2.tourCompiledSql",
         "title": "Tour: Show Compiled SQL",
         "category": "dbt S2"
@@ -547,6 +562,18 @@
           "when": "dbtS2.active"
         },
         {
+          "command": "dbtS2.addMissingSources",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.addSource",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.convertToModel",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql || dbtS2.editorScratch"
+        },
+        {
           "command": "dbtS2.tourCompiledSql",
           "when": "false"
         },
@@ -604,6 +631,11 @@
           "command": "dbtS2.showDocs",
           "when": "dbtS2.active && resourceScheme == file && resourceExtname =~ /^\\.(sql|ya?ml)$/ && !dbtS2.editorScratch",
           "group": "dbtS2@9"
+        },
+        {
+          "command": "dbtS2.convertToModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch || dbtS2.editorScratch",
+          "group": "dbtS2@10"
         }
       ],
       "editor/title": [

@@ -660,6 +660,136 @@ Where: a file named like the model, next to it. Only when the folder has exactly
 with a `models:` list does the entry go to the end of that list instead. `data_type` is written
 for every column only when the model's contract is enforced.
 
+## declare sources
+
+*Add Source* and *Add Missing Sources* write the tables a project reads into a YAML file of
+its folders of models, as one change the editor shows in its preview. Nothing is written
+before the person says yes, and nothing is read from the warehouse to write it: the columns
+are the ones dbt S2 already holds from the last time it was live.
+
+The edit splices lines into the file as it is. What is not a source is not touched, and
+neither is a comment or a blank line. A table goes where its neighbours are written, at their
+indent. The titles, one table, several tables in one file, several files:
+
+```
+Declare raw.invoices in models/sources.yml
+```
+
+```
+Declare 3 tables in models/sources.yml
+Declare 4 tables in 2 files
+```
+
+Four shapes of file. The source is in the file already: the table goes at the end of its
+`tables:`, written as the tables above it, with the columns the warehouse gave when the file
+writes columns (and their `data_type` when the file writes it):
+
+```
+      - name: invoices
+        columns:
+          - name: invoice_id
+            data_type: bigint
+          - name: amount
+            data_type: decimal(18,2)
+```
+
+The file has `sources:` and not this source: a new entry at the end of the list, with the keys
+its neighbours write. SingleStore has no schema level, so a project writes `database:` and
+`schema:` with the same value:
+
+```
+  - name: shop
+    database: raw_shop
+    schema: raw_shop
+    tables:
+      - name: orders
+```
+
+A YAML file without `sources:` gets the section appended, after a blank line:
+
+```
+
+sources:
+  - name: raw
+    database: raw_vault
+    schema: raw_vault
+    tables:
+      - name: invoices
+```
+
+A file that does not exist is created with `version: 2` and the list, `database:` and
+`schema:` both written:
+
+```
+version: 2
+
+sources:
+  - name: raw
+    database: raw_vault
+    schema: raw_vault
+    tables:
+      - name: invoices
+```
+
+Refused, each with one sentence that says where to add the table by hand. The sentences name
+the file as the project writes its path:
+
+```
+models/brackets.yml lists its sources in brackets: add the table there by hand.
+models/brackets.yml writes the source raw in brackets: add the table there by hand.
+models/brackets.yml lists the tables of raw in brackets: add the table there by hand.
+models/anchors.yml uses a YAML anchor or alias in its sources: add the table there by hand.
+macros/sources.yml is not in a folder of models, where sources are declared.
+models/sources.txt is not a YAML file: sources are declared in .yml or .yaml files.
+raw.hub_customer is declared already in models/sources.yml.
+The table name "a\nb" is not one plain line of text.
+models/linked.yml is a link to a file outside the project, and dbt S2 does not write there.
+models/pipe.yml cannot be read as text.
+```
+
+The light bulb on a table nothing near names, a hint of `unknown-table`:
+
+```
+Add raw_vault.invoices as a source…
+```
+
+## convert to model
+
+*Convert to dbt Model* writes every table of a file that the project has, written by its name,
+as `ref()` (a model, a seed or a snapshot) or `source()` (a source). Names that Jinja wrote
+stay. The model is rendered again with the edits: every render has to compile to the same query,
+the names compared exactly, a name without its database as the default database. A place that
+does not hold stays as it was written, and the answer says so.
+
+What is said when something was written, and when nothing was:
+
+```
+Wrote 1 table as ref().
+Wrote 2 tables as source().
+Wrote 3 tables as ref() or source().
+No table is written as ref() or source().
+```
+
+When a place stays:
+
+```
+Wrote 1 table as ref(). Left as written: RAW_VAULT.hub_customer on line 3 (it would compile to other SQL).
+```
+
+Scratch SQL, an untitled editor or a `.sql` file outside the folders of models, is made the
+text of a model: one statement that is a select, written with its closing `;` left out. Its
+tables are written the same way and proven without the engine, by filling `ref` and `source`
+in again and reading the same tree. What is refused, each with its sentence:
+
+```
+There is no SQL statement here to make a model of.
+A model is one select, and this has 2 statements.
+A model is one select, and this statement is not one: it starts with `insert`.
+This SQL has an error on line 2. Fix it first: a model is only made from SQL that reads.
+A Jinja tag of this SQL is not closed. Close it first: a model is only made from SQL that reads.
+macros/import_chunked.sql is not a model of the project: Convert to dbt Model works on a model, or on SQL outside the project.
+```
+
 ## in the editor
 
 - F2, a name, Enter. A change inside one file is applied at once. A change that leaves the

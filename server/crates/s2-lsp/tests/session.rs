@@ -139,6 +139,22 @@ const TESTS: &[Test] = &[
         the_node_of_a_file_is_named_as_ref_takes_it,
     ),
     (
+        "the_sources_no_yaml_declares_are_listed_and_declared_in_a_preview",
+        the_sources_no_yaml_declares_are_listed_and_declared_in_a_preview,
+    ),
+    (
+        "planning_sources_refuses_a_place_it_cannot_write_and_never_writes",
+        planning_sources_refuses_a_place_it_cannot_write_and_never_writes,
+    ),
+    (
+        "the_tables_of_a_model_and_of_scratch_sql_are_written_as_calls",
+        the_tables_of_a_model_and_of_scratch_sql_are_written_as_calls,
+    ),
+    (
+        "an_unknown_table_with_nothing_near_is_offered_as_a_source",
+        an_unknown_table_with_nothing_near_is_offered_as_a_source,
+    ),
+    (
         "chunk_lens_shows_offline_and_matches_the_golden",
         chunk_lens_shows_offline_and_matches_the_golden,
     ),
@@ -1655,6 +1671,284 @@ fn the_node_of_a_file_is_named_as_ref_takes_it() {
     client.shutdown();
 }
 
+const INVOICES_MODEL: &str = "models/marts/invoice_totals.sql";
+const SHOP_MACRO: &str = "macros/shop_orders.sql";
+
+/// A model that reads a table by hand that no source declares, and a macro that calls a
+/// source no YAML declares (a call in a model would stop the project from loading).
+fn start_with_undeclared_sources(name: &str) -> Client {
+    let reads = "select invoice_id, amount\nfrom raw_vault.invoices\n";
+    let call = "{% macro read_shop_orders() %}select * from {{ source('shop', 'orders') }}{% endmacro %}\n";
+    start_lint_vault(
+        name,
+        &[(INVOICES_MODEL, reads), (SHOP_MACRO, call)],
+        json!({}),
+    )
+}
+
+fn range_of_text(text: &str, needle: &str) -> Value {
+    let start = text.find(needle).unwrap();
+    let (line, character) = position_of(text, start);
+    let (end_line, end_character) = position_of(text, start + needle.len());
+    json!({"start": {"line": line, "character": character},
+           "end": {"line": end_line, "character": end_character}})
+}
+
+fn the_sources_no_yaml_declares_are_listed_and_declared_in_a_preview() {
+    let mut client = start_with_undeclared_sources("missing-sources");
+    let found = client.request("dbtS2/missingSources", json!({}));
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{found}");
+    let call = &items[0];
+    assert_eq!(call["kind"], "undeclaredCall");
+    assert_eq!(call["source"], "shop");
+    assert_eq!(call["table"], "orders");
+    assert_eq!(call["database"], Value::Null);
+    assert_eq!(call["readers"], 1);
+    assert_eq!(call["suggestedFile"], Value::Null);
+    assert_eq!(call["knownColumns"], 0);
+    assert_eq!(call["readBy"][0]["uri"], client.uri(SHOP_MACRO));
+    assert_eq!(
+        call["readBy"][0]["range"],
+        range_of_text(&client.text(SHOP_MACRO), "source('shop', 'orders')")
+    );
+    let table = &items[1];
+    assert_eq!(table["kind"], "handWrittenTable");
+    assert_eq!(table["source"], "raw");
+    assert_eq!(table["table"], "invoices");
+    assert_eq!(table["database"], "raw_vault");
+    assert_eq!(table["readers"], 1);
+    assert_eq!(table["suggestedFile"], "models/sources.yml");
+    assert_eq!(table["readBy"][0]["uri"], client.uri(INVOICES_MODEL));
+    assert_eq!(
+        table["readBy"][0]["range"],
+        range_of_text(&client.text(INVOICES_MODEL), "raw_vault.invoices")
+    );
+    assert_eq!(
+        found["sourceFiles"],
+        json!([{"file": "models/sources.yml", "sources": ["raw"]}])
+    );
+    assert_eq!(found["newFile"], "models/sources.yml");
+
+    let saved = client.text("models/sources.yml");
+    let planned = client.request(
+        "dbtS2/planSources",
+        json!({"items": [
+            {"source": "raw", "table": "invoices", "database": "raw_vault",
+             "file": "models/sources.yml"},
+            {"source": "shop", "table": "orders", "file": "models/shop.yml"},
+        ]}),
+    );
+    assert_eq!(planned["outcome"], "changes");
+    assert_eq!(planned["message"], "Declare 2 tables in 2 files");
+    assert_eq!(
+        planned["files"],
+        json!([
+            client.uri("models/sources.yml"),
+            client.uri("models/shop.yml")
+        ])
+    );
+    let operations = planned["edit"]["documentChanges"].as_array().unwrap();
+    assert_eq!(operations.len(), 3, "{planned}");
+    assert_eq!(
+        operations[0]["textDocument"]["uri"],
+        client.uri("models/sources.yml")
+    );
+    assert_eq!(operations[0]["edits"][0]["annotationId"], "dbt-s2-change");
+    let written = operations[0]["edits"][0]["newText"].as_str().unwrap();
+    assert!(written.ends_with("      - name: invoices\n"), "{written:?}");
+    assert_eq!(operations[1]["kind"], "create");
+    assert_eq!(operations[1]["uri"], client.uri("models/shop.yml"));
+    let created = operations[2]["edits"][0]["newText"].as_str().unwrap();
+    assert_eq!(
+        created,
+        "version: 2\n\nsources:\n  - name: shop\n    tables:\n      - name: orders\n"
+    );
+    assert_eq!(
+        planned["edit"]["changeAnnotations"]["dbt-s2-change"]["needsConfirmation"],
+        true
+    );
+    // Nothing is written: the editor makes the edit.
+    assert_eq!(client.text("models/sources.yml"), saved);
+    assert!(!client.root.join("models/shop.yml").exists());
+    client.shutdown();
+}
+
+fn planning_sources_refuses_a_place_it_cannot_write_and_never_writes() {
+    let mut client = start_with_undeclared_sources("plan-sources-refused");
+    let outside = client.request(
+        "dbtS2/planSources",
+        json!({"items": [{"source": "raw", "table": "invoices", "file": "macros/sources.yml"}]}),
+    );
+    assert_eq!(outside["outcome"], "refused");
+    assert_eq!(
+        outside["message"],
+        "macros/sources.yml is not in a folder of models, where sources are declared."
+    );
+    assert_eq!(outside["edit"], Value::Null);
+    assert_eq!(outside["files"], json!([]));
+    let escaping = client.request(
+        "dbtS2/planSources",
+        json!({"items": [{"source": "raw", "table": "invoices", "file": "models/../../x.yml"}]}),
+    );
+    assert_eq!(escaping["outcome"], "refused");
+    let declared = client.request(
+        "dbtS2/planSources",
+        json!({"items": [{"source": "raw", "table": "hub_customer", "file": "models/sources.yml"}]}),
+    );
+    assert_eq!(declared["outcome"], "refused");
+    assert_eq!(
+        declared["message"],
+        "raw.hub_customer is declared already in models/sources.yml."
+    );
+    let nothing = client.request("dbtS2/planSources", json!({"items": []}));
+    assert_eq!(nothing["outcome"], "nothing");
+    assert_eq!(
+        nothing["message"],
+        "There is no table to declare as a source."
+    );
+    let linked = client.root.join("models/linked.yml");
+    let elsewhere = client.root.parent().unwrap().join("elsewhere.yml");
+    std::fs::write(&elsewhere, "version: 2\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+    let through_a_link = client.request(
+        "dbtS2/planSources",
+        json!({"items": [{"source": "raw", "table": "invoices", "file": "models/linked.yml"}]}),
+    );
+    assert_eq!(through_a_link["outcome"], "refused");
+    assert_eq!(
+        through_a_link["message"],
+        "models/linked.yml is a link to a file outside the project, and dbt S2 does not write there."
+    );
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "version: 2\n");
+    client.shutdown();
+}
+
+fn the_tables_of_a_model_and_of_scratch_sql_are_written_as_calls() {
+    let by_hand = "select h.hub_customer_hkey, s.customer_name\nfrom raw_vault.hub_customer as h\njoin analytics.sat_customer as s on s.hub_customer_hkey = h.hub_customer_hkey\njoin archive.old_orders as o on true\n";
+    let model = "models/marts/by_hand.sql";
+    let mut client =
+        start_lint_vault("convert-to-model", &[(model, by_hand)], json!({}));
+    let result =
+        client.request("dbtS2/convertToModel", json!({"uri": client.uri(model)}));
+    assert_eq!(result["outcome"], "changes", "{result}");
+    assert_eq!(result["message"], "Wrote 2 tables as ref() or source().");
+    assert_eq!(result["replaced"], 2);
+    assert_eq!(result["unknownTables"], json!(["archive.old_orders"]));
+    assert_eq!(result["text"], Value::Null);
+    let operations = result["edit"]["documentChanges"].as_array().unwrap();
+    assert_eq!(operations.len(), 1, "{result}");
+    let edits: Vec<(&str, &str)> = operations[0]["edits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edit| {
+            (
+                edit["newText"].as_str().unwrap(),
+                edit["annotationId"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        edits,
+        [
+            ("{{ source('raw', 'hub_customer') }}", "dbt-s2-change"),
+            ("{{ ref('sat_customer') }}", "dbt-s2-change"),
+        ]
+    );
+    assert_eq!(client.text(model), by_hand);
+
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": "untitled:Untitled-1", "languageId": "sql",
+                                "version": 1,
+                                "text": "select h.hub_customer_hkey\nfrom raw_vault.hub_customer as h;\n"}}),
+    );
+    let scratch = client.request(
+        "dbtS2/convertToModel",
+        json!({"uri": "untitled:Untitled-1"}),
+    );
+    assert_eq!(scratch["outcome"], "changes", "{scratch}");
+    assert_eq!(
+        scratch["text"],
+        "select h.hub_customer_hkey\nfrom {{ source('raw', 'hub_customer') }} as h\n"
+    );
+    assert_eq!(scratch["edit"], Value::Null);
+    assert_eq!(scratch["replaced"], 1);
+    assert_eq!(scratch["unknownTables"], json!([]));
+
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": "untitled:Untitled-2", "languageId": "sql",
+                                "version": 1, "text": "select 1;\nselect 2;\n"}}),
+    );
+    let two = client.request(
+        "dbtS2/convertToModel",
+        json!({"uri": "untitled:Untitled-2"}),
+    );
+    assert_eq!(two["outcome"], "refused");
+    assert_eq!(
+        two["message"],
+        "A model is one select, and this has 2 statements."
+    );
+    assert_eq!(two["text"], Value::Null);
+    let macro_file = client.request(
+        "dbtS2/convertToModel",
+        json!({"uri": client.uri("macros/import_chunked.sql")}),
+    );
+    assert_eq!(macro_file["outcome"], "refused");
+    assert_eq!(
+        macro_file["message"],
+        "macros/import_chunked.sql is not a model of the project: Convert to dbt Model works on a model, or on SQL outside the project."
+    );
+    let plain = client.request(
+        "dbtS2/convertToModel",
+        json!({"uri": client.uri("models/marts/dim_customer.sql")}),
+    );
+    assert_eq!(plain["outcome"], "nothing", "{plain}");
+    assert_eq!(
+        plain["message"],
+        "No table is written as ref() or source()."
+    );
+    client.shutdown();
+}
+
+fn an_unknown_table_with_nothing_near_is_offered_as_a_source() {
+    let reads = "select old_id\nfrom archive.old_orders\n";
+    let model = "models/marts/old_orders_copy.sql";
+    let mut client =
+        start_lint_vault("add-source-action", &[(model, reads)], json!({}));
+    let hint = client
+        .diagnostics_for(model)
+        .into_iter()
+        .find(|diagnostic| diagnostic["code"] == "unknown-table")
+        .expect("a hint for the unknown table");
+    assert_eq!(hint["severity"], 4);
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": client.uri(model)}, "range": hint["range"],
+               "context": {"diagnostics": [hint]}}),
+    );
+    let actions = actions.as_array().unwrap();
+    let titles: Vec<&str> = actions
+        .iter()
+        .map(|action| action["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles[0], "Add archive.old_orders as a source…",
+        "{titles:?}"
+    );
+    let action = &actions[0];
+    assert_eq!(action["kind"], "quickfix");
+    assert_eq!(action["command"]["command"], "dbtS2.addSource");
+    assert_eq!(
+        action["command"]["arguments"],
+        json!(["archive.old_orders"])
+    );
+    assert_eq!(action["edit"], Value::Null);
+    client.shutdown();
+}
+
 fn chunk_lenses(client: &mut Client, relative: &str) -> Vec<(u64, String, Value)> {
     let uri = client.uri(relative);
     let lenses = client.request(
@@ -2549,12 +2843,13 @@ const EXAMPLES: [Example; 15] = [
 ];
 
 const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
-const ERROR_CODES: [&str; 8] = [
+const ERROR_CODES: [&str; 9] = [
     "sql-syntax",
     "unknown-column",
     "ambiguous-column",
     "unknown-table",
     "not-a-ref",
+    "not-a-source",
     "jinja",
     "unsupported-function",
     "argument-count",

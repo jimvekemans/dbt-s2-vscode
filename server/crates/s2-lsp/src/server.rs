@@ -103,16 +103,17 @@ use crate::protocol::{
 };
 use crate::protocol::{
     CellText, CellTextParams, CheckParams, ChunkPlanParams, ChunkPlanView,
-    CompiledSqlParams, ConnectionPhase, DbtCommandParams, DbtRunEndedParams,
-    DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
-    FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
-    MapDirection, MapRangeParams, MappedRanges, ModifiedCommandParams, ModifiedKind,
-    ModifiedNodesParams, NeighbourhoodParams, NoLineage, NoLineageReason, NodeOfFile,
-    NodeOfFileParams, PlaceholderInfo, PlannedEdit, PreviewParams, ProjectFileStarter,
-    ProjectTaskParams, RefactorFileParams, RuleExplanation, RulesOptions,
-    SettingChangesNothing, ShowRulesResult, StatementLog, StatusParams, StatusPhase,
-    TextAnalysedOutcome, TextAnalysedParams, TextPosition, TextRange, TraceLevelParams,
-    TurnOffRuleParams, TurnOffRuleResult, command, method,
+    CompiledSqlParams, ConnectionPhase, ConvertToModelParams, DbtCommandParams,
+    DbtRunEndedParams, DocumentPosition, EditorOptions, ExplainRuleParams,
+    FileLocation, FormatDocumentParams, FormatDocumentResult, GoLiveParams,
+    ImpactReportParams, MapDirection, MapRangeParams, MappedRanges,
+    ModifiedCommandParams, ModifiedKind, ModifiedNodesParams, NeighbourhoodParams,
+    NoLineage, NoLineageReason, NodeOfFile, NodeOfFileParams, PlaceholderInfo,
+    PlannedEdit, PreviewParams, ProjectFileStarter, ProjectTaskParams,
+    RefactorFileParams, RuleExplanation, RulesOptions, SettingChangesNothing,
+    ShowRulesResult, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
+    TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, TurnOffRuleParams,
+    TurnOffRuleResult, command, method,
 };
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
@@ -4151,6 +4152,9 @@ fn is_refactor_request(request: &Request) -> bool {
         WillRenameFiles::METHOD,
         CodeActionRequest::METHOD,
         method::REFACTOR_FILE,
+        method::MISSING_SOURCES,
+        method::PLAN_SOURCES,
+        method::CONVERT_TO_MODEL,
     ]
     .contains(&request.method.as_str())
 }
@@ -4245,6 +4249,21 @@ fn read_refactor_ask(
                 serde_json::from_value(params).map_err(invalid)?;
             RefactorAsk::File { uri: file.uri }
         }
+        method::MISSING_SOURCES => RefactorAsk::MissingSources,
+        method::PLAN_SOURCES => {
+            RefactorAsk::PlanSources(serde_json::from_value(params).map_err(invalid)?)
+        }
+        method::CONVERT_TO_MODEL => {
+            let asked: ConvertToModelParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            let served = state.analysis.as_ref();
+            RefactorAsk::Convert(crate::sources::find_convert_target(
+                &state.documents,
+                &state.root,
+                served,
+                asked.uri,
+            ))
+        }
         WillRenameFiles::METHOD => {
             let renames: RenameFilesParams =
                 serde_json::from_value(params).map_err(invalid)?;
@@ -4291,7 +4310,10 @@ fn read_refactor_ask(
             Some(params.text_document.uri.to_string())
         }
         RefactorAsk::File { uri } => Some(uri.clone()),
-        RefactorAsk::RenameFiles(_) => None,
+        RefactorAsk::RenameFiles(_)
+        | RefactorAsk::MissingSources
+        | RefactorAsk::PlanSources(_)
+        | RefactorAsk::Convert(_) => None,
     };
     let renames = matches!(
         ask,
@@ -4373,6 +4395,15 @@ fn answer_without_project(id: RequestId, ask: RefactorAsk, why: String) -> Respo
         } => {
             let all: Vec<_> = fixes.into_iter().chain(turn_offs).collect();
             respond_with(id, all)
+        }
+        RefactorAsk::MissingSources => {
+            Response::new_err(id, ErrorCode::RequestFailed as i32, why)
+        }
+        RefactorAsk::PlanSources(_) => {
+            respond_with(id, crate::sources::refuse_plan(why))
+        }
+        RefactorAsk::Convert(_) => {
+            respond_with(id, crate::sources::refuse_convert(why))
         }
     }
 }

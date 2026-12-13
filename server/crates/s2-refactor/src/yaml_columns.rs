@@ -15,9 +15,24 @@ use crate::star::nothing;
 use crate::yaml::YamlText;
 
 /// What a new entry says about a column.
-struct Style {
-    description: bool,
-    data_type: bool,
+pub(crate) struct ColumnStyle {
+    pub description: bool,
+    pub data_type: bool,
+}
+
+/// A column as a new entry writes it.
+pub(crate) struct ColumnToWrite<'a> {
+    pub name: &'a str,
+    pub data_type: Option<&'a str>,
+}
+
+impl<'a> ColumnToWrite<'a> {
+    fn of_node(column: &'a s2_graph::NodeColumn) -> ColumnToWrite<'a> {
+        ColumnToWrite {
+            name: &column.name,
+            data_type: column.data_type.as_deref(),
+        }
+    }
 }
 
 /// The columns of the model that its YAML entry does not list, or the whole entry.
@@ -88,7 +103,7 @@ fn add_columns(
         .find_map(|section| yaml.find_entry(section, &node.name))
         .ok_or(Refusal::NoName)?;
     let listed = yaml.find_columns(entry.clone());
-    let missing: Vec<&s2_graph::NodeColumn> = lineage
+    let missing: Vec<ColumnToWrite> = lineage
         .columns
         .iter()
         .filter(|column| {
@@ -96,6 +111,7 @@ fn add_columns(
                 .iter()
                 .any(|known| same_column(&known.name, &column.name))
         })
+        .map(ColumnToWrite::of_node)
         .collect();
     if missing.is_empty() {
         let name = path
@@ -107,7 +123,7 @@ fn add_columns(
             node.name
         )));
     }
-    let style = Style {
+    let style = ColumnStyle {
         description: node
             .declared_columns
             .iter()
@@ -240,9 +256,9 @@ fn yaml_indent_of(yaml: &YamlText, line: usize) -> usize {
 }
 
 /// `- name:` lines of columns written at `indent`.
-fn column_lines(
-    columns: &[&s2_graph::NodeColumn],
-    style: &Style,
+pub(crate) fn column_lines(
+    columns: &[ColumnToWrite],
+    style: &ColumnStyle,
     indent: usize,
     every_type: bool,
 ) -> String {
@@ -251,14 +267,14 @@ fn column_lines(
         lines.push_str(&format!(
             "{}- name: {}\n",
             " ".repeat(indent),
-            write_scalar(&column.name)
+            write_scalar(column.name)
         ));
         let inner = " ".repeat(indent + 2);
         if style.description {
             lines.push_str(&format!("{inner}description: \"\"\n"));
         }
         let typed = (style.data_type || every_type)
-            .then_some(column.data_type.as_ref())
+            .then_some(column.data_type)
             .flatten();
         if let Some(data_type) = typed {
             lines.push_str(&format!("{inner}data_type: {}\n", write_scalar(data_type)));
@@ -281,11 +297,12 @@ fn describe_model(
         .unwrap_or_default();
     let siblings = find_lists_in(world, &folder);
     let every_type = node.config.contract == Contract::Enforced;
-    let style = Style {
+    let style = ColumnStyle {
         description: true,
         data_type: false,
     };
-    let columns: Vec<&s2_graph::NodeColumn> = lineage.columns.iter().collect();
+    let columns: Vec<ColumnToWrite> =
+        lineage.columns.iter().map(ColumnToWrite::of_node).collect();
     match siblings.as_slice() {
         [(path, text)] => {
             let yaml = YamlText::new(text);
@@ -350,8 +367,8 @@ fn find_lists_in(world: &World, folder: &Path) -> Vec<(PathBuf, String)> {
 
 fn write_entry(
     node: &ProjectNode,
-    columns: &[&s2_graph::NodeColumn],
-    style: &Style,
+    columns: &[ColumnToWrite],
+    style: &ColumnStyle,
     indent: usize,
     every_type: bool,
 ) -> String {

@@ -92,6 +92,11 @@ pub fn gather_refactor_actions(
             actions.extend(prepare_style_actions(
                 world, files, relative, params, &text, styled,
             ));
+            actions.extend(crate::sources::prepare_add_source_actions(
+                world,
+                &text,
+                &params.context.diagnostics,
+            ));
         }
         Some("yml" | "yaml") => {
             let model = find_model_entry_at(&text, offset)

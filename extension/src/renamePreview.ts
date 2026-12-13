@@ -9,6 +9,9 @@ import type { ChangePlacesParams } from "./generated/ChangePlacesParams";
 const isTextDocumentEdit = (change: unknown): change is TextDocumentEdit =>
   typeof change === "object" && change !== null && "textDocument" in change;
 
+const isCreation = (change: unknown, uri: string): boolean =>
+  typeof change === "object" && change !== null && "kind" in change && change.kind === "create" && "uri" in change && change.uri === uri;
+
 const RENAME_NOTE = "This line changes nothing: the checked edits are the rename.";
 
 /** `edit` as VS Code should preview it; unchanged when nothing needs confirmation. */
@@ -35,7 +38,9 @@ export function prepareVsCodePreview(edit: WorkspaceEdit, places: ChangePlacesPa
     const start = first?.edits[0]?.range.start;
     if (first && start) {
       changeAnnotations["dbt-s2-review"] = { label: title, description: note, needsConfirmation: true };
-      documentChanges.unshift(empty(first.textDocument.uri, start.line, start.character, "dbt-s2-review"));
+      // A file the edit creates is edited only after it exists: the review line goes right behind its creation.
+      const creation = documentChanges.findIndex((change) => isCreation(change, first.textDocument.uri));
+      documentChanges.splice(creation + 1, 0, empty(first.textDocument.uri, start.line, start.character, "dbt-s2-review"));
     }
   }
   return { ...edit, documentChanges, changeAnnotations };

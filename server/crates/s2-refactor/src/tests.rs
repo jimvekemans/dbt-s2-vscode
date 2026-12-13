@@ -1,6 +1,7 @@
 //! `rename_vault` through a renderer that writes what the engine writes.
 
 mod column;
+mod convert;
 mod downstream;
 mod everything;
 mod find;
@@ -11,6 +12,7 @@ mod prove;
 mod refuse;
 pub(crate) mod renderer;
 mod routines;
+mod sources;
 mod star;
 mod syntax;
 pub(crate) mod vault;

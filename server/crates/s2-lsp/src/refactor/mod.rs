@@ -29,12 +29,13 @@ use serde::Serialize;
 use crate::analysis::{Analysis, BufferIndex, ProjectIndex};
 use crate::paths::path_from_uri;
 use crate::preview::LiveConnection;
-use crate::protocol::{ChangePlacesParams, PlannedEdit};
+use crate::protocol::{ChangePlacesParams, PlanSourcesParams, PlannedEdit};
+use crate::sources::{self, ConvertRequest, ConvertTarget};
 use crate::style::StyleState;
 
 pub(crate) use edits::{Confirmation, prepare_change_places, prepare_workspace_edit};
-pub(crate) use ports::editor_range_of;
 pub use ports::{EditorFiles, EngineRenderer, ScreenText, list_project_files};
+pub(crate) use ports::{editor_range_of, offset_of_editor_position};
 
 pub(crate) use edits::to_lsp_range;
 
@@ -83,6 +84,12 @@ pub(crate) enum RefactorAsk {
         fixes: Vec<CodeActionOrCommand>,
         turn_offs: Vec<CodeActionOrCommand>,
     },
+    /// The tables the project reads that no YAML declares.
+    MissingSources,
+    /// The edit of the sources files that declares these tables.
+    PlanSources(PlanSourcesParams),
+    /// The tables of a file written as `ref()` and `source()`.
+    Convert(ConvertTarget),
 }
 
 /// Which requests a newer one cancels.
@@ -92,6 +99,8 @@ pub(crate) enum RefactorKind {
     RenameFiles,
     CodeActions,
     File,
+    Sources,
+    Convert,
 }
 
 impl RefactorAsk {
@@ -103,6 +112,9 @@ impl RefactorAsk {
             RefactorAsk::RenameFiles(_) => "willRenameFiles",
             RefactorAsk::CodeActions { .. } => "codeAction",
             RefactorAsk::File { .. } => "refactorFile",
+            RefactorAsk::MissingSources => "missingSources",
+            RefactorAsk::PlanSources(_) => "planSources",
+            RefactorAsk::Convert(_) => "convertToModel",
         }
     }
 
@@ -114,6 +126,10 @@ impl RefactorAsk {
             RefactorAsk::RenameFiles(_) => RefactorKind::RenameFiles,
             RefactorAsk::CodeActions { .. } => RefactorKind::CodeActions,
             RefactorAsk::File { .. } => RefactorKind::File,
+            RefactorAsk::MissingSources | RefactorAsk::PlanSources(_) => {
+                RefactorKind::Sources
+            }
+            RefactorAsk::Convert(_) => RefactorKind::Convert,
         }
     }
 }
@@ -206,7 +222,10 @@ pub(crate) fn answer_refactor(
     let unsaved = files.gather_unsaved();
     let reads_project = matches!(
         job.ask,
-        RefactorAsk::Rename { .. } | RefactorAsk::RenameFiles(_)
+        RefactorAsk::Rename { .. }
+            | RefactorAsk::RenameFiles(_)
+            | RefactorAsk::MissingSources
+            | RefactorAsk::Convert(ConvertTarget::File { .. })
     );
     if reads_project && let Some(file) = find_unread_save(index, &files, &unsaved) {
         let sentence = format!(
@@ -220,6 +239,10 @@ pub(crate) fn answer_refactor(
                 )],
                 ..RefactorOutcome::answer(job.id.clone(), serde_json::Value::Null)
             },
+            RefactorAsk::Convert(_) => RefactorOutcome::answer(
+                job.id.clone(),
+                sources::refuse_convert(sentence),
+            ),
             _ => RefactorOutcome::refuse_with(job.id.clone(), sentence),
         };
     }
@@ -230,8 +253,12 @@ pub(crate) fn answer_refactor(
         RefactorAsk::CodeActions { params, .. } => {
             Some(params.text_document.uri.as_str())
         }
-        RefactorAsk::File { uri } => Some(uri.as_str()),
-        RefactorAsk::RenameFiles(_) => None,
+        RefactorAsk::File { uri }
+        | RefactorAsk::Convert(ConvertTarget::File { uri }) => Some(uri.as_str()),
+        RefactorAsk::RenameFiles(_)
+        | RefactorAsk::MissingSources
+        | RefactorAsk::PlanSources(_)
+        | RefactorAsk::Convert(ConvertTarget::Scratch { .. }) => None,
     };
     let screen_model = match request_file {
         Some(uri) => match prepare_screen_model(job, index, &renderer, uri) {
@@ -285,6 +312,23 @@ pub(crate) fn answer_refactor(
         RefactorAsk::File { uri } => {
             answer_refactor_file(job, &world, &files, uri, style)
         }
+        RefactorAsk::MissingSources => RefactorOutcome::answer(
+            job.id.clone(),
+            sources::answer_missing_sources(&world, &files),
+        ),
+        RefactorAsk::PlanSources(params) => RefactorOutcome::answer(
+            job.id.clone(),
+            sources::answer_plan_sources(&world, &files, params),
+        ),
+        RefactorAsk::Convert(target) => {
+            let request = ConvertRequest {
+                world: &world,
+                files: &files,
+                index,
+                target,
+            };
+            RefactorOutcome::answer(job.id.clone(), sources::answer_convert(&request))
+        }
     };
     match renderer.is_cancelled() {
         true => RefactorOutcome::cancelled(job.id.clone()),
@@ -317,6 +361,9 @@ fn answer_unreadable(job: &RefactorJob, refusal: &Refusal) -> RefactorOutcome {
         } => {
             let all: Vec<_> = fixes.iter().chain(turn_offs).cloned().collect();
             RefactorOutcome::answer(job.id.clone(), all)
+        }
+        RefactorAsk::Convert(_) => {
+            RefactorOutcome::answer(job.id.clone(), sources::refuse_unreadable(refusal))
         }
         _ => RefactorOutcome::refuse(job.id.clone(), refusal),
     }

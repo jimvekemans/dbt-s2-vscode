@@ -3,6 +3,7 @@ import { Binaries } from "./binaries";
 import { Bookmarks } from "./bookmarks";
 import { ChangePlaces } from "./changes";
 import { CompiledSqlViews } from "./compiled";
+import { Converts } from "./convert";
 import { DbtRuns } from "./dbtRun";
 import { DocsPanel } from "./docsPanel";
 import { registerGettingStarted } from "./gettingStarted";
@@ -23,6 +24,7 @@ import { FileRefactorings } from "./refactorFile";
 import { registerRules } from "./rules";
 import { ResultsPanel } from "./resultsPanel";
 import { RunTargets } from "./runTarget";
+import { Sources } from "./sources";
 import { StatusBar } from "./status";
 import { ColumnTrace } from "./trace";
 
@@ -49,6 +51,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const refactors = new FileRefactorings(projects, reports);
   const runTargets = new RunTargets(projects, context.workspaceState, live);
   const results = new ResultsPanel(context.extensionUri, projects, live, trace, runTargets);
+  // Each needs the other: the sources offer to convert the models that read them, and a conversion offers to declare its tables.
+  const converts: Converts = new Converts(projects, (server, tables) => sources.declareTables(server, tables));
+  const sources: Sources = new Sources(projects, (server, uris) => converts.convertModels(server, uris));
   context.subscriptions.push(
     binaries,
     changes,
@@ -67,6 +72,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     runTargets,
     results,
     new Bookmarks(projects, context.workspaceState, () => results.shownResult()),
+    converts,
+    sources,
     new LineagePanel(context.extensionUri, projects),
     new ModifiedPanel(context.extensionUri, projects, runs, context.workspaceState),
     new DocsPanel(context.extensionUri, projects),

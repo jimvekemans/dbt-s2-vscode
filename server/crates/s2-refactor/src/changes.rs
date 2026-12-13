@@ -122,6 +122,8 @@ pub enum Proof {
     FileReadAgain,
     /// The model returns the same columns in the same order from the same places.
     SameResult,
+    /// Every render of the model compiles to the same query as before.
+    SameQuery,
     /// Found by name in the files; `what` says what was checked.
     FoundByName { what: String },
     /// Nothing that a model reads changes.

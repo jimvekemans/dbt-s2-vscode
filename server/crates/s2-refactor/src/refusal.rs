@@ -200,6 +200,10 @@ pub enum Refusal {
         name: String,
         at: FileLine,
     },
+    /// No source is declared.
+    Sources(crate::sources::SourcesRefusal),
+    /// The file is not made a model.
+    Convert(crate::convert::ConvertRefusal),
 }
 
 pub fn describe_refusal(refusal: &Refusal) -> String {
@@ -398,5 +402,7 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
             at.line,
             at.column
         ),
+        Refusal::Sources(refusal) => refusal.to_string(),
+        Refusal::Convert(refusal) => refusal.to_string(),
     }
 }
