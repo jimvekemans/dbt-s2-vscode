@@ -42,6 +42,7 @@ export const DBT_RUN_ENDED = "dbtS2/dbtRunEnded";
 export const DBT_RUNS = "dbtS2/runs";
 export const MODIFIED_NODES = "dbtS2/modifiedNodes";
 export const MODIFIED_COMMAND = "dbtS2/modifiedCommand";
+export const NODE_OF_FILE = "dbtS2/nodeOfFile";
 export const PREVIEW_MODEL_COMMAND = "dbtS2.previewModel";
 export const PREVIEW_CTE_COMMAND = "dbtS2.previewCte";
 export const RUN_SCRATCH_COMMAND = "dbtS2.runScratch";

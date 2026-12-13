@@ -10,6 +10,7 @@ import { JinjaSqlLanguage } from "./language";
 import { LineagePanel } from "./lineagePanel";
 import { registerLint } from "./lint";
 import { LiveMode } from "./live";
+import { registerModelName } from "./modelName";
 import { ModifiedPanel } from "./modifiedPanel";
 import { Projects } from "./projects";
 import { ReportDocuments } from "./reportDocuments";
@@ -68,6 +69,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     registerRules(projects, reports),
     registerGettingStarted(context),
     registerTour(projects),
+    registerModelName(projects),
   );
   await projects.discover();
   return { projects, changes, runs, refactors };

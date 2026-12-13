@@ -343,6 +343,12 @@
         "category": "dbt S2"
       },
       {
+        "command": "dbtS2.copyModelName",
+        "title": "Copy Model Name",
+        "category": "dbt S2",
+        "icon": "$(copy)"
+      },
+      {
         "command": "dbtS2.tourCompiledSql",
         "title": "Tour: Show Compiled SQL",
         "category": "dbt S2"
@@ -481,6 +487,10 @@
           "when": "dbtS2.active"
         },
         {
+          "command": "dbtS2.copyModelName",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch"
+        },
+        {
           "command": "dbtS2.tourCompiledSql",
           "when": "false"
         },
@@ -528,6 +538,11 @@
           "command": "dbtS2.refactorFile",
           "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@7"
+        },
+        {
+          "command": "dbtS2.copyModelName",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
+          "group": "dbtS2@8"
         }
       ],
       "editor/title": [
@@ -540,6 +555,20 @@
           "command": "dbtS2.switchCompiledVersion",
           "when": "resourceScheme == dbt-s2-compiled && dbtS2.compiledHasVariants",
           "group": "navigation@90"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "dbtS2.copyModelName",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "1_cutcopypaste@9"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "dbtS2.copyModelName",
+          "when": "dbtS2.active && resourceExtname == .sql && !explorerResourceIsFolder",
+          "group": "6_copypath@9"
         }
       ],
       "editor/title/run": [

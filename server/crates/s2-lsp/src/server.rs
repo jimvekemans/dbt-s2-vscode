@@ -107,8 +107,8 @@ use crate::protocol::{
     DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
     FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
     MapDirection, MapRangeParams, MappedRanges, ModifiedCommandParams, ModifiedKind,
-    ModifiedNodesParams, NeighbourhoodParams, NoLineage, NoLineageReason,
-    PlaceholderInfo, PlannedEdit, PreviewParams, ProjectFileStarter,
+    ModifiedNodesParams, NeighbourhoodParams, NoLineage, NoLineageReason, NodeOfFile,
+    NodeOfFileParams, PlaceholderInfo, PlannedEdit, PreviewParams, ProjectFileStarter,
     RefactorFileParams, RuleExplanation, RulesOptions, SettingChangesNothing,
     ShowRulesResult, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
     TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, TurnOffRuleParams,
@@ -1899,6 +1899,18 @@ fn dispatch(
                 let uri = crate::paths::uri_from_path(&analysis.root.join(&row.file));
                 row.last_run = state.dbt.outcome_text(&uri);
             }
+            reply(found)
+        }
+        method::NODE_OF_FILE => {
+            let params: NodeOfFileParams = parse(request)?;
+            let found = path_from_uri(&params.uri)
+                .and_then(|path| analysis.node_of_any_file(&path))
+                .and_then(|node| analysis.find_project_node(&node))
+                .map(|node| NodeOfFile {
+                    name: node.name.clone(),
+                    kind: crate::describe::kind_label(node.kind).to_string(),
+                    node: node.id.0.clone(),
+                });
             reply(found)
         }
         method::CHUNK_PLAN => {

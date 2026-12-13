@@ -135,6 +135,10 @@ const TESTS: &[Test] = &[
         chunk_plan_of_an_unchunked_model_says_so,
     ),
     (
+        "the_node_of_a_file_is_named_as_ref_takes_it",
+        the_node_of_a_file_is_named_as_ref_takes_it,
+    ),
+    (
         "chunk_lens_shows_offline_and_matches_the_golden",
         chunk_lens_shows_offline_and_matches_the_golden,
     ),
@@ -1632,6 +1636,22 @@ fn chunk_plan_of_an_unchunked_model_says_so() {
     assert_eq!(plan["notChunked"], golden.as_str());
     assert_eq!(plan["lens"], "");
     assert_eq!(plan["inputs"], json!([]));
+    client.shutdown();
+}
+
+fn the_node_of_a_file_is_named_as_ref_takes_it() {
+    let mut client = start_lint_vault("node-of-file", &[], json!({}));
+    let model = client.uri("models/marts/dim_customer.sql");
+    let found = client.request("dbtS2/nodeOfFile", json!({"uri": model}));
+    assert_eq!(found["name"], "dim_customer");
+    assert_eq!(found["kind"], "model");
+    assert_eq!(found["node"], "model.lint_vault.dim_customer");
+    let macro_file = client.uri("macros/import_chunked.sql");
+    let none = client.request("dbtS2/nodeOfFile", json!({"uri": macro_file}));
+    assert_eq!(none, Value::Null);
+    let elsewhere =
+        client.request("dbtS2/nodeOfFile", json!({"uri": "untitled:Untitled-1"}));
+    assert_eq!(elsewhere, Value::Null);
     client.shutdown();
 }
 

@@ -150,6 +150,9 @@ pub mod method {
     /// dbt for the modified nodes, as shown and as run. Refused when the plan reads a
     /// state folder that holds no `manifest.json`.
     pub const MODIFIED_COMMAND: &str = "dbtS2/modifiedCommand";
+    /// [`super::NodeOfFileParams`] → [`super::NodeOfFile`], or null when the file is
+    /// no model, snapshot or seed of the project.
+    pub const NODE_OF_FILE: &str = "dbtS2/nodeOfFile";
 
     /// The error code of a request about a file without lineage; the error's `data`
     /// is a [`super::NoLineage`].
@@ -1464,6 +1467,25 @@ pub struct ChunkPlanParams {
     pub uri: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "NodeOfFileParams.ts")]
+pub struct NodeOfFileParams {
+    pub uri: String,
+}
+
+/// The node a file of the project defines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "NodeOfFile.ts")]
+pub struct NodeOfFile {
+    /// The name `ref()` takes.
+    pub name: String,
+    /// model, seed or snapshot.
+    pub kind: String,
+    /// The node's unique id.
+    pub node: String,
+}
+
 /// What each chunk of a model's rebuild reads: the lens and the quick pick it opens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1971,6 +1993,8 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     TurnOffRuleResult::export_all(&config)?;
     TextAnalysedParams::export_all(&config)?;
     ChunkPlanParams::export_all(&config)?;
+    NodeOfFileParams::export_all(&config)?;
+    NodeOfFile::export_all(&config)?;
     ChunkPlanView::export_all(&config)?;
     ExplainRuleParams::export_all(&config)?;
     RuleExplanation::export_all(&config)?;
@@ -2039,6 +2063,7 @@ fn render_method_names() -> String {
         ("DBT_RUNS", method::DBT_RUNS),
         ("MODIFIED_NODES", method::MODIFIED_NODES),
         ("MODIFIED_COMMAND", method::MODIFIED_COMMAND),
+        ("NODE_OF_FILE", method::NODE_OF_FILE),
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
         ("RUN_SCRATCH_COMMAND", command::RUN_SCRATCH),
