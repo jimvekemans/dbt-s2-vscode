@@ -161,6 +161,38 @@ async function click(x, y) {
   }
 }
 
+/**
+ * Right-clicks a point of the workbench window and reads the labels of the context menu that opens, then closes it with
+ * Escape: all in one session. The menu is drawn in a shadow root (`.shadow-root-host`), where a query of the page does not
+ * reach it; the labels come in the order of the menu, separators left out.
+ */
+async function contextMenu(x, y, waitMs = 4000) {
+  const s = await session(isWorkbench);
+  try {
+    const read = () =>
+      within(
+        5000,
+        s.send("Runtime.evaluate", {
+          expression: `[...document.querySelectorAll('.shadow-root-host')].flatMap((host) => [...(host.shadowRoot?.querySelectorAll('.monaco-menu .action-item .action-label') ?? [])].map((label) => label.innerText.trim())).filter(Boolean)`,
+          returnByValue: true,
+        }),
+        "Runtime.evaluate",
+      ).then((r) => r.result?.value ?? []);
+    await s.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    for (const type of ["mousePressed", "mouseReleased"]) await s.send("Input.dispatchMouseEvent", { type, x, y, button: "right", clickCount: 1 });
+    const until = Date.now() + waitMs;
+    let labels = await read();
+    while (labels.length === 0 && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      labels = await read();
+    }
+    for (const type of ["rawKeyDown", "keyUp"]) await s.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    return labels;
+  } finally {
+    s.close();
+  }
+}
+
 /** Console and log messages a target has collected so far. */
 async function messages(pick, waitMs = 800) {
   const s = await session(pick);
@@ -185,4 +217,4 @@ async function messages(pick, waitMs = 800) {
   }
 }
 
-module.exports = { targets, workbench, evaluate, hoverText, press, type, keys, hover, click, messages, isWorkbench, isLineageView, isDbtS2View, isMarkdownPreview };
+module.exports = { targets, workbench, evaluate, hoverText, press, type, keys, hover, click, contextMenu, messages, isWorkbench, isLineageView, isDbtS2View, isMarkdownPreview };

@@ -52,6 +52,11 @@ pub trait ProjectFiles {
     fn package_folder(&self) -> PathBuf {
         PathBuf::from("dbt_packages")
     }
+
+    /// The folders of models, project-relative: where sources are declared.
+    fn model_folders(&self) -> Vec<PathBuf> {
+        vec![PathBuf::from("models")]
+    }
 }
 
 /// The model of the file on screen, as the text on screen has it.

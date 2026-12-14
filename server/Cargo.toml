@@ -1,10 +1,16 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "bins/*"]
+# kit-quality (the quality gate) is a workspace of its own, with its own Cargo.lock. It reads
+# line numbers through proc-macro2's `span-locations`, which no crate of this workspace
+# enables; as a member it would build every proc-macro crate, and so about 380 packages, a
+# second time whenever a `--workspace` run follows a `-p` run. It also resolves without the
+# git dependencies below, so that it runs on any checkout in seconds.
+exclude = ["crates/kit-quality"]
 
 [workspace.package]
 edition = "2024"
-version = "1.0.0"
+version = "1.1.0"
 publish = false
 license = "Apache-2.0"
 

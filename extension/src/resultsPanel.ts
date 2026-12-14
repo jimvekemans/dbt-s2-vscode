@@ -343,7 +343,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     if (this.last === preview && !isScratch(preview.scope)) {
       this.last = { ...preview, scope: result.cte ? { kind: "cte", name: result.cte } : { kind: "model" } };
     }
-    this.shown = { server, result };
+    this.setShown({ server, result });
     this.post({ kind: "result", result });
   }
 
@@ -392,7 +392,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     const run = this.scratchRun;
     if (!run) return;
     const result = run.resultOf(run.open);
-    this.shown = result ? { server, result } : undefined;
+    this.setShown(result ? { server, result } : undefined);
     this.post(run.view(Date.now()));
   }
 
@@ -498,6 +498,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         return;
       case "openSql":
         return this.openSql();
+      case "bookmark":
+        await vscode.commands.executeCommand("dbtS2.bookmarkQuery");
+        return;
       case "saveCsv":
         return this.saveCsv();
       case "trace": {
@@ -520,6 +523,17 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         return;
       }
     }
+  }
+
+  /** The result on screen, with the project it was asked of. */
+  shownResult(): { server: ProjectServer; result: PreviewResult } | undefined {
+    return this.shown;
+  }
+
+  /** `dbtS2.hasResult`: Bookmark Query is offered while the panel shows a statement. */
+  private setShown(shown: { server: ProjectServer; result: PreviewResult } | undefined): void {
+    this.shown = shown;
+    void vscode.commands.executeCommand("setContext", "dbtS2.hasResult", typeof shown?.result.sql === "string");
   }
 
   provideTextDocumentContent(uri: vscode.Uri): string {

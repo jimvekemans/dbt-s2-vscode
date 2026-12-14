@@ -42,6 +42,13 @@ export const DBT_RUN_ENDED = "dbtS2/dbtRunEnded";
 export const DBT_RUNS = "dbtS2/runs";
 export const MODIFIED_NODES = "dbtS2/modifiedNodes";
 export const MODIFIED_COMMAND = "dbtS2/modifiedCommand";
+export const MISSING_SOURCES = "dbtS2/missingSources";
+export const PLAN_SOURCES = "dbtS2/planSources";
+export const CONVERT_TO_MODEL = "dbtS2/convertToModel";
+export const MODEL_DOCS = "dbtS2/modelDocs";
+export const DESCRIBE = "dbtS2/describe";
+export const NODE_OF_FILE = "dbtS2/nodeOfFile";
+export const PROJECT_TASK = "dbtS2/projectTask";
 export const PREVIEW_MODEL_COMMAND = "dbtS2.previewModel";
 export const PREVIEW_CTE_COMMAND = "dbtS2.previewCte";
 export const RUN_SCRATCH_COMMAND = "dbtS2.runScratch";
@@ -54,6 +61,7 @@ export const SHOW_RULES_COMMAND = "dbtS2.showRules";
 export const CREATE_PROJECT_FILE_COMMAND = "dbtS2.createProjectFile";
 export const BUILD_MODEL_COMMAND = "dbtS2.buildModel";
 export const SHOW_RUNS_COMMAND = "dbtS2.showRuns";
+export const ADD_SOURCE_COMMAND = "dbtS2.addSource";
 
 /** The error code of a request about a file without lineage; `data` is a `NoLineage`. */
 export const NO_LINEAGE_ERROR = -32803;

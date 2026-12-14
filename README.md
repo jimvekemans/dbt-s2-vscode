@@ -143,7 +143,7 @@ Before 0.9.1 the extension was installed from a `.vsix` as `dbt-s2.dbt-s2`; unin
 **For a computer that cannot reach GitHub,** build the package that carries the server and the driver (`scripts/package.sh --mode bundled`, see [Build, test and package](#build-test-and-package)) and install the `.vsix` from the command line or from the Extensions view (`...` menu, *Install from VSIX...*):
 
 ```sh
-code --install-extension dbt-s2-linux-x64-1.0.0.vsix
+code --install-extension dbt-s2-linux-x64-1.1.0.vsix
 ```
 
 It needs no download. Another way: `dbtS2.server.autoDownload: false` with `dbtS2.server.path` and `dbtS2.live.driverPath` naming copies you have.
@@ -423,6 +423,37 @@ rules:
 
 When dbt ends, dbt S2 reads its `run_results.json` and `manifest.json` and puts the outcome on each model it built: a lens such as `built in 12.4 s · 14:02`, `failed after 2.1 s · 14:02` or `skipped: stg_orders failed`, the engine's error as a problem on the line of the template it names, a failed test on its line in the model's YAML, and ` · changed since` once the file changes again (a save, or a change on disk that no save made, such as a checkout or another editor; the problems of that model go with it). The results are read from the `target-path` of `dbt_project.yml` (`target` when it names none; `--target-path` in `dbtS2.dbt.buildArgs` and `DBT_TARGET_PATH` win, and a path that Jinja writes is left to dbt). *Show Runs* lists the last 20 runs with *Run Again*. A second run while one runs is refused; only *Build Project* asks first.
 
+**The commands of dbt that build nothing.** *Clean Project* runs `dbt clean`, after a question that names the folders `clean-targets` of `dbt_project.yml` lists (`Delete the folders target and dbt_packages of shop?`); when dbt S2 cannot read that list as plain folder names it says so, and dbt decides what goes. *Generate dbt Docs* runs `dbt docs generate`. *Open dbt Docs* starts `dbt docs serve --host 127.0.0.1 --port 8580 --no-open` in a terminal, once per project and window, waits until it answers (15 seconds at most) and shows dbt's own site in an editor tab; the port is `dbtS2.docs.port`, and in a dev container or a remote window the editor forwards it. When the target folder holds no docs yet it offers *Generate dbt Docs* first; when something already answers at the address that this window did not start, it says so and asks before it shows it. The server stays in its terminal until you end it there. The three take `--target`, `--profiles-dir` and `--vars` as every run does, but not `dbtS2.dbt.buildArgs`; they leave no results to read, so *Show Runs* does not list them, and a failure is said with the exit code.
+
+## Documentation
+
+**The Documentation tab** of the panel (*dbt S2: Show Documentation*, or the editor's context menu) shows the model in the editor as its properties file and its SQL describe it: name, kind, materialization and tags; its description; one row per column with the type (the engine's when live), the description, its tests and a pill for its state; *Depends on* and *Used by*, which open the neighbour's file; and a count such as `12 of 40 columns described`. It needs no warehouse and follows the editor. In a properties file it shows the model whose entry holds the cursor.
+
+| State | What it means |
+|---|---|
+| `described` | Listed in the properties file, with a description. |
+| `listed` | Listed, without a description. |
+| `not in YAML` | The model returns it and the properties file does not list it. Saving a description adds it. |
+| `no longer returned` | The properties file lists it and the model no longer returns it. |
+
+**Descriptions are edited in place.** Click one and type; **Tab** goes to the next. *Save 3 descriptions* and *Discard* appear when something changed, and **Ctrl+Enter** saves. A save writes only what changed into the properties file, line by line: a `description:` is replaced over its whole value (plain, quoted or a block), a missing one is added under the `- name:`, a text of several lines becomes a `|-` block, a column the file does not list is added, and a model without an entry gets one. Where the entry does not exist yet, the tab says first where it will go (`Will be written to models/marts/customer_keys.yml, a new file`). The file is saved for you unless it had changes of your own that were not saved: then the descriptions are in the editor, the file stays unsaved, and the tab says so. Comments, order and everything you did not edit stay as they are, and how the save went is said above the rows. A draft is kept per model while you look at another file.
+
+What it does not edit, it says: a description written with Jinja (`{{ doc('orders') }}`) is shown as dbt renders it, with *Written with Jinja. Edit it in the properties file.*; an entry or its columns written in brackets, or with an anchor, cannot be saved from the tab, and the reason is shown above the rows. The tab documents models and snapshots; sources and seeds are edited in their YAML.
+
+For wide models there is a filter and *Not described only*. Names, tags and descriptions are shown as plain text: Markdown and HTML in a description are not rendered here (dbt's own site renders them; see *Open dbt Docs* under [Running dbt](#running-dbt)).
+
+## Sources and hand-written tables
+
+**Add Missing Sources.** *dbt S2: Add Missing Sources* lists what the project reads and no sources file declares, in two groups: `source('a', 'b')` calls that no YAML declares, and tables a model names by hand (`raw.orders`) that no node of the project writes. Each line says who reads it (`raw.orders · read by stg_orders.sql:12 and 2 more`) and, when dbt S2 knows the table from the warehouse, how many columns it will write. You untick what should not become a source, choose the file for the ones that have no obvious home (the file that already declares that source is used without asking; *New file…* makes one), and name the source of a hand-written table. The edit opens in VS Code's Refactor Preview; nothing is written before you apply it. *dbt S2: Add Source…* is the same for one table, and the light bulb on a table dbt S2 does not know (`unknown-table`) offers *Add raw.orders as a source…*.
+
+It works while the project does not load, which is when it is needed most: an undeclared `source()` stops dbt from reading the project (`Source 'shop.payments' not found in project`), and the calls are found in the text of the files, not in the project. Declare them, the project reads again, and the status bar says so. Hand-written tables are found in the lineage of the project as it was last read, so a model added since then is listed once the project loads. After hand-written tables are declared, the message offers *Use source() in 3 models*: dbt S2 waits until the project is read with the new sources (30 seconds at most) and shows the rewrite of those models as one preview.
+
+The YAML is edited where it stands, line by line: a table goes under its source at its neighbours' indent, a new source at the end of `sources:` with the `database:` and `schema:` keys the file's other sources write, and a file's comments, order and line ends stay. What cannot be edited that way is refused with the reason, and left to you: sources or tables listed in brackets, an anchor or alias, a file outside the model folders, a file that is a link out of the project, a table that is declared already.
+
+**A source table read by its name** is a finding of its own, `not-a-source`, beside `not-a-ref`: `` `raw.orders` is a source table of this project `` with the fix *Wrap in source()*.
+
+**Convert to dbt Model.** *dbt S2: Convert to dbt Model* writes every table a query names by hand as `ref()` or `source()` where the project has it. In a model it is one edit in the Refactor Preview. In scratch SQL (an untitled editor, or a `.sql` outside the model folders) the answer is a whole model: one `select`, without its closing `;`, saved where you say, in the first model folder by default. A place is written only when it is proven: every render of the model must compile to the same query as before, compared as a tree with every name written in full. A place that does not hold is left as written and named with the reason (`Left as written: RAW.orders on line 12 (it would compile to other SQL)`), and text that Jinja produced is never touched. The tables the project does not have are named too, with *Add as Sources…*, after which the conversion runs again.
+
 ## What changed
 
 The **Modified** tab of the panel (*dbt S2: Refresh Modified* shows it) lists the models, snapshots, seeds, sources and singular tests that changed since a checkpoint, upstream first, with what changed (a label each: `SQL` for the template, `added`, `properties`, `seed data`, `macro cents`, `deleted`), the kind and the file, and a play button on each row that can be built (dim, and full strength when you hover the row or move to it with the keyboard; its tooltip says the command it runs), which runs that node alone. A row that will not be built (a source, a deleted file) is dimmed and says *not built*. One row of controls holds *Since*, *Mode*, *Run* and the primary button; the state folder is said once on its right (`artifacts/manifest.json · 12 min ago`, a warning when there is none or it is older than the checkpoint), with buttons that choose another folder and show the command. *New checkpoint*, *Refresh* and *Delete checkpoint* are the icons of the view's title bar, and delete is on only with a checkpoint chosen. A model row also carries a dot and the word of the lens of its last run, with its time of day, and *—* when there is none (the first 200 rows only; an outline dot means the file was saved since); a row under *Also in the chain* has no lens. A node that lies between two modified ones is listed under *Also in the chain*.
@@ -593,6 +624,16 @@ Every command is in the Command Palette as *dbt S2: <title>* when it makes sense
 | *Build Model*, *Build with Upstream*, *Build with Downstream*, *Build with Both*, *Run Model*, *Test Model* | Run your `dbt` on the model, as the name says. | run menu of the editor title, lens |
 | *Build Project* | `dbt build` of the whole project, after asking. | |
 | *Show Runs* | The last 20 runs, with *Run Again*. | run menu of the editor title |
+| *Clean Project* | `dbt clean`, after a question that names the folders. | |
+| *Generate dbt Docs* | `dbt docs generate`. | |
+| *Open dbt Docs* | Starts `dbt docs serve` on this machine and shows dbt's site in an editor tab. | |
+| *Copy Model Name* | Puts the name `ref()` takes on the clipboard. | editor context menu, the tab's menu, Explorer |
+| *Show Documentation* | Opens the Documentation tab of the panel on the model in the editor. | editor context menu |
+| *Add Missing Sources* | Lists the sources and hand-written tables no YAML declares, and declares the ones you tick, after a preview. | |
+| *Add Source…* | Declares one table as a source. | light bulb on an unknown table |
+| *Convert to dbt Model* | Writes hand-written tables as `ref()` and `source()`, proven first; scratch SQL becomes a new model. | editor context menu |
+| *Bookmark Query* | Keeps the statement the Results panel shows, under a name. | *Bookmark* in the Results panel |
+| *Show Bookmarks* | Lists the bookmarked queries of the project: *Open*, *Copy SQL*, *Rename*, *Delete*. | |
 | *Refactor File* | Writes the model in the house style, proven first. | lens, editor context menu, light bulb |
 | *Show Rules* | Every rule with its state and the place that named it, the values, the packs and the problems. | |
 | *Create dbt_s2.yml* | Writes the project file with everything as it is in force now. | |
@@ -621,6 +662,7 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.inlayHints.starColumns` | true | After a `*` whose columns are known, how many columns it stands for. |
 | `dbtS2.dbt.path` | `dbt` on `PATH` | The `dbt` the run commands start. |
 | `dbtS2.dbt.buildArgs` | none | Extra arguments for every run, after the ones dbt S2 gives; a flag here wins over dbt S2's (`["--defer", "--state", "prod-artifacts"]`). When a workspace sets a target here (`--target` or `-t`), dbt S2 asks before the first dbt command in that folder, and again for another target. |
+| `dbtS2.docs.port` | `8580` | The port `dbt docs serve` listens on when *Open dbt Docs* starts it, on this machine only (`127.0.0.1`); 1024 to 65535. |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
 | `dbtS2.rules` | none | The state of a check or a style rule, by id: `{"shard-key": "off", "length-bytes": "fix"}`. The more specific place wins; see [The rules of a project](#the-rules-of-a-project). Takes effect at once. |
 | `dbtS2.style.*` (`finalCte`, `imports`, `removeCommentsStartingWith`, `avoidFunctions`, the options of the built-in rules, `functionRenames`, `typeRenames`, `customRules`, `extends`) | none | The values of the house style, as `style:` and `extends:` of `dbt_s2.yml` have them; each is taken whole from the most specific place that names it. Take effect at once. |
@@ -657,6 +699,8 @@ The status bar tooltip lists each placeholder and what needs it. A model that re
 
 dbt S2 writes its cache under `$XDG_CACHE_HOME/dbt-s2/` (default `~/.cache/dbt-s2/`). In the project it writes nothing, except the line `dbt_internal_packages/` that dbt itself adds to an existing `.gitignore`; on a read-only project, add that line yourself. What you ask for is written: *Create dbt_s2.yml* writes the project file, *Create Checkpoint* a ref and its objects in `.git`, and `dbt-s2 style --out`, `rename` and `format` the files they are told to.
 
+**No AI.** dbt S2 calls no language model and has no feature that writes SQL, a model or a description from a prompt. What it writes is read from your project or proven on it, and a description is what you typed. It contributes no chat participant or tool to the editor, has no setting for a provider, and never passes dbt's `--ai-provider` flag.
+
 ## Live mode
 
 Live mode is one read-only connection to the SingleStore of the active target. It is off until you switch it on, in every window, and a setting cannot switch it on.
@@ -672,6 +716,7 @@ Live mode is one read-only connection to the SingleStore of the active target. I
 - A source or seed the statement reads must exist. When one does not, nothing is sent and the panel says which, with the `dbt seed --select …` line that loads a seed. A missing upstream model does not stop a preview: see *Missing upstream models*.
 - NULL and an empty text look different; numbers are exact, however large; a long value is cut in the grid and shown whole when you click it; JSON is laid out in the detail pane.
 - Copy as TSV or Markdown, for the whole page or a selection. *Open SQL* shows the statement that was sent.
+- *Bookmark* keeps that statement under a name (`stg_orders · dev` unless you type another), with its model, CTE and target. *dbt S2: Show Bookmarks* lists them, newest first; *Open* puts one in an untitled SQL editor, where **Ctrl+Enter** sends it again through the same read-only guard as any scratch SQL. Bookmarks are yours: they live in VS Code's workspace state, per project folder, and nothing is written into the repository.
 - *Cancel* (or a newer preview, or closing VS Code) stops the statement on the warehouse.
 
 **Missing upstream models.** When an upstream model is not built on the active target, dbt S2 reads its table under `dbtS2.live.fallbackTarget` if that setting names a target where the table exists. Every other missing model is computed on the fly: its SQL stands before yours as a CTE named `__s2__<model>`, level by level, at most 20 models. The header says which, for example `daily_revenue · default · 200 rows, more exist · 2.3 s · 2 tables from the shared build (run), 1 computed on the fly`, and *Open SQL* shows what was sent. Past 20, nothing is sent: `Cannot preview daily_revenue: 23 upstream models are not built, and dbt S2 computes at most 20 on the fly. Build them first:` with the `dbt run --select …` line. A missing source still stops the preview. When the shared build cannot be read, the output channel says so once (`The shared build is not used: …`) and every missing model is computed on the fly; dbt S2 asks again when `dbt_project.yml` or a `profiles.yml` is saved in the editor, when the project is read again in full (*dbt S2: Reindex Project*) or when `dbtS2.live.fallbackTarget` changes.
@@ -825,10 +870,16 @@ What dbt S2 refuses or stops at, and what it does then. A number here is read fr
 | The project's own `.sql`, `.yml` and `.yaml` files, found by one walk | 32 folder levels; a link only to a place inside the project; a regular file of at most 4 MB | Left out |
 | Last-run lens on the Modified tab | The first 200 rows | The others have none |
 | Runs that *Show Runs* keeps | 20 | The oldest is dropped |
+| A save from the Documentation tab | A description of 8 KB; 2,000 columns in one save; no control character but a line feed and a tab | Not sent; the tab says which |
+| Query bookmarks of one project | 200; 256 KB of SQL each; a name of one line, 120 characters | Refused, with the limit in the message |
+| *Open dbt Docs* waiting for `dbt docs serve` | 15 seconds | It says so; the terminal has dbt's output |
 | A download | 5 redirects; the compressed stream at most twice the length of the file and 64 KiB; no step from https to http | Refused |
 
 ### Known limitations
 
+- **The Documentation tab edits what its line reader can see.** An entry whose `name:` is not its first key is read by dbt and not by the tab: the tab then says it cannot tell where the descriptions go and saves nothing, so that no second entry is written. A comment that stands alone on a line between `description:` and a value that starts on the next line is dropped when that value is replaced. A text that cannot be kept as a block (it starts with a space, or a line ends in one) is written on one line in double quotes.
+- **Convert to dbt Model compares table names exactly.** `RAW.orders` where the project declares `raw.orders` is left as written and named. A table that more than one node of the project writes is left too.
+- **A missing source lists the first 20 places that read it**; the count beside them is of all of them, and *Use source() in N models* takes at most 50 models in one preview.
 - **A clone of the chain follows dbt S2's own list of the changes since the checkpoint**, not dbt's: when the state's manifest is older than the checkpoint, dbt may build a node whose parent was not cloned (the tab warns when the manifest is older).
 - **A change of a macro finds its callers by name.** The Modified tab reads `name(` inside `{{ }}` and `{% %}`, follows it through the macros that call a macro, and counts `default__x` and `<adapter>__x` as a change of `x` (what `adapter.dispatch('x')` calls). A macro called by a name that is built at run time is not found.
 - **`union-distinct: fix` keeps the duplicate rows.** `union` removes them and `union all` does not, so the model can return more rows; no proof covers that, and the report, *Explain Rule* and this README say so. The project that writes `fix` has decided it.

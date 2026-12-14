@@ -94,12 +94,17 @@ fn plural_noun(count: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// What a proof leaves out: the places a person changes, when there are some.
+fn describe_proof_exception(places: usize) -> &'static str {
+    match places {
+        0 => "",
+        1 => ", except at the place to change by hand",
+        _ => ", except at the places to change by hand",
+    }
+}
+
 fn describe_proof(changes: &ChangeSet) -> Option<String> {
-    let by_hand = match changes.by_hand.len() {
-        0 => String::new(),
-        1 => ", except at the place to change by hand".to_string(),
-        _ => ", except at the places to change by hand".to_string(),
-    };
+    let by_hand = describe_proof_exception(changes.by_hand.len());
     let text = match &changes.proof {
         Proof::ReadAgain { models: 1 } => format!(
             "Proven: 1 model was read again with the edits. It returns the columns it \
@@ -117,6 +122,10 @@ fn describe_proof(changes: &ChangeSet) -> Option<String> {
         Proof::SameResult => {
             "Proven: the model returns the same columns in the same order from the same \
              places."
+                .to_string()
+        }
+        Proof::SameQuery => {
+            "Proven: every render of the model compiles to the same query as before."
                 .to_string()
         }
         Proof::FoundByName { what } => format!("Found by name, not proven: {what}"),

@@ -104,6 +104,7 @@ pub struct EditorFiles {
     listed: Vec<PathBuf>,
     scripts: OnceCell<Vec<PathBuf>>,
     packages: PathBuf,
+    models: Vec<PathBuf>,
     read: RefCell<BTreeMap<PathBuf, Option<String>>>,
 }
 
@@ -137,6 +138,7 @@ impl EditorFiles {
                 })
                 .filter(|packages| !packages.as_os_str().is_empty())
                 .unwrap_or_else(|| PathBuf::from("dbt_packages")),
+            models: find_model_folders(root, folders),
             read: RefCell::new(BTreeMap::new()),
         }
     }
@@ -265,6 +267,28 @@ impl ProjectFiles for EditorFiles {
 
     fn package_folder(&self) -> PathBuf {
         self.packages.clone()
+    }
+
+    fn model_folders(&self) -> Vec<PathBuf> {
+        self.models.clone()
+    }
+}
+
+/// The folders of models, project-relative: the engine's, else `models`.
+fn find_model_folders(root: &Path, folders: Option<&ProjectFolders>) -> Vec<PathBuf> {
+    let found: Vec<PathBuf> = folders
+        .map(|folders| {
+            folders
+                .models
+                .iter()
+                .map(|folder| folder.strip_prefix(root).unwrap_or(folder).to_path_buf())
+                .filter(|folder| !folder.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    match found.is_empty() {
+        true => vec![PathBuf::from("models")],
+        false => found,
     }
 }
 

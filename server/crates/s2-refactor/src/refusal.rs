@@ -200,6 +200,12 @@ pub enum Refusal {
         name: String,
         at: FileLine,
     },
+    /// No source is declared.
+    Sources(crate::sources::SourcesRefusal),
+    /// The file is not made a model.
+    Convert(crate::convert::ConvertRefusal),
+    /// No description is written.
+    Describe(crate::describe::DescribeRefusal),
 }
 
 pub fn describe_refusal(refusal: &Refusal) -> String {
@@ -339,6 +345,24 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
             at.column
         ),
         Refusal::NothingToDo { what } => what.clone(),
+        Refusal::RoutineFileError { .. }
+        | Refusal::NameTaken { .. }
+        | Refusal::NameOrColumn { .. }
+        | Refusal::RoutineExists { .. }
+        | Refusal::CalledElsewhere { .. } => describe_routine_refusal(refusal),
+        Refusal::NameInText { .. }
+        | Refusal::NameInQuotes { .. }
+        | Refusal::ReturnedByText { .. }
+        | Refusal::NameAsColumn { .. } => describe_word_refusal(refusal),
+        Refusal::Sources(refusal) => refusal.to_string(),
+        Refusal::Convert(refusal) => refusal.to_string(),
+        Refusal::Describe(refusal) => refusal.to_string(),
+    }
+}
+
+/// The refusals of the rename of a procedure or function, and of what it is called by.
+fn describe_routine_refusal(refusal: &Refusal) -> String {
+    match refusal {
         Refusal::RoutineFileError { file, line } => format!(
             "{} has an error on line {line}. Fix it first: a rename is only proven on a \
              procedure or function that is read without one.",
@@ -360,6 +384,28 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
             at.column,
             holders.join(" or of ")
         ),
+        Refusal::RoutineExists { new } => {
+            format!("There is a procedure or function {new} already.")
+        }
+        Refusal::CalledElsewhere { name, at } => format!(
+            "{name} is also called in {}:{}:{}, which is no procedure file: a rename \
+             changes procedure files only. Write the new name there first, then rename.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        // `describe_refusal` sends only the variants above here. A build for tests stops on
+        // another; the server a person runs says what it has, and does not end.
+        other => {
+            debug_assert!(false, "{other:?} is no refusal of a routine");
+            format!("{other:?}")
+        }
+    }
+}
+
+/// The refusals of a name that stands in a routine's text where a rename cannot follow.
+fn describe_word_refusal(refusal: &Refusal) -> String {
+    match refusal {
         Refusal::NameInText { name, at } => format!(
             "{name} is written inside a text at {}:{}:{}: a rename does not follow SQL that \
              is built from a text. Change that text by hand first.",
@@ -388,15 +434,11 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
             at.line,
             at.column
         ),
-        Refusal::RoutineExists { new } => {
-            format!("There is a procedure or function {new} already.")
+        // `describe_refusal` sends only the variants above here. A build for tests stops on
+        // another; the server a person runs says what it has, and does not end.
+        other => {
+            debug_assert!(false, "{other:?} is no refusal of a word of a routine");
+            format!("{other:?}")
         }
-        Refusal::CalledElsewhere { name, at } => format!(
-            "{name} is also called in {}:{}:{}, which is no procedure file: a rename \
-             changes procedure files only. Write the new name there first, then rename.",
-            at.file.display(),
-            at.line,
-            at.column
-        ),
     }
 }

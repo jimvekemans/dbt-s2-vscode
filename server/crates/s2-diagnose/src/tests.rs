@@ -368,6 +368,67 @@ fn a_model_read_by_its_table_name_is_not_a_ref() {
 }
 
 #[test]
+fn a_source_table_read_by_its_table_name_is_not_a_source_call() {
+    let template = change_line(
+        &customer_orders(),
+        2,
+        "    select * from raw_vault.hub_customer",
+    );
+    let problem = only_problem(&template);
+    assert_eq!(problem.code, ProblemCode::NotASource);
+    assert_eq!(problem.severity, Severity::Warning);
+    assert_eq!(problem.message, golden_blocks("not-a-source")[0]);
+    assert_eq!(place(&template, problem.at), "2:19-2:41");
+    assert_eq!(
+        fix_titles(&problem),
+        [golden_blocks("not-a-source")[1].as_str()]
+    );
+    assert_eq!(problem.fixes[0].with, "{{ source('raw', 'hub_customer') }}");
+    let scratch = analyse("select * from raw_vault.hub_customer", TextKind::Scratch);
+    assert!(scratch.problems.is_empty());
+}
+
+#[test]
+fn a_source_table_the_fix_wraps_is_read_without_a_problem() {
+    let template = change_line(
+        &customer_orders(),
+        2,
+        "    select * from raw_vault.hub_customer",
+    );
+    let problem = only_problem(&template);
+    let fixed = apply_fix(&template, &problem.fixes[0]);
+    assert!(analyse(&fixed, model()).problems.is_empty());
+}
+
+#[test]
+fn a_name_produced_by_jinja_is_never_not_a_source() {
+    let read = "select * from {{ source('raw', 'hub_customer') }} join {{ ref('hub_customer') }} using (hub_customer_hkey)";
+    let analysis = analyse(read, model());
+    assert!(analysis.problems.is_empty(), "{:#?}", analysis.problems);
+    let by_hand = "select * from {{ source('raw', 'hub_customer') }} join raw_vault.countries using (country_code)";
+    let problems = analyse(by_hand, model()).problems;
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert_eq!(problems[0].code, ProblemCode::NotASource);
+    assert_eq!(
+        problems[0].fixes[0].with,
+        "{{ source('raw', 'countries') }}"
+    );
+}
+
+#[test]
+fn a_model_and_a_source_of_another_database_are_told_apart_by_their_names() {
+    let both = "select * from analytics.hub_customer join raw_vault.hub_customer using (hub_customer_hkey)";
+    let problems = analyse(both, model()).problems;
+    let codes: Vec<ProblemCode> = problems.iter().map(|problem| problem.code).collect();
+    assert_eq!(codes, [ProblemCode::NotARef, ProblemCode::NotASource]);
+    assert_eq!(problems[0].fixes[0].with, "{{ ref('hub_customer') }}");
+    assert_eq!(
+        problems[1].fixes[0].with,
+        "{{ source('raw', 'hub_customer') }}"
+    );
+}
+
+#[test]
 fn a_name_produced_by_jinja_is_never_not_a_ref() {
     let analysis = analyse(&customer_orders(), model());
     assert!(analysis.problems.is_empty(), "{:#?}", analysis.problems);
@@ -535,6 +596,15 @@ fn every_problem_matches_its_golden() {
         only_problem(&change_line(&base, 2, "    select * from hub_customer"));
     assert_eq!(problem.message, not_a_ref[0]);
     assert_eq!(problem.fixes[0].title, not_a_ref[1]);
+
+    let not_a_source = golden_blocks("not-a-source");
+    let problem = only_problem(&change_line(
+        &base,
+        2,
+        "    select * from raw_vault.hub_customer",
+    ));
+    assert_eq!(problem.message, not_a_source[0]);
+    assert_eq!(problem.fixes[0].title, not_a_source[1]);
 
     let jinja = golden_blocks("jinja");
     assert_eq!(SQL_WAITS_FOR_JINJA, jinja[3]);

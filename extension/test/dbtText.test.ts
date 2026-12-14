@@ -3,6 +3,9 @@ import * as fs from "node:fs";
 import { test } from "node:test";
 import {
   DBT_COMMANDS,
+  DEFAULT_DOCS_PORT,
+  DocsServers,
+  PROJECT_TASKS,
   RunLock,
   alreadyRunning,
   isModifiedKind,
@@ -11,11 +14,14 @@ import {
   chooseDbtProgram,
   exitCodeOf,
   readBuildArgs,
+  readDocsPort,
   readTargetFlag,
   runPickItems,
   targetQuestion,
   targetToConfirm,
+  taskFailed,
   timeOfDay,
+  waitUntil,
   withTargetAnswer,
 } from "../src/dbtText";
 
@@ -47,6 +53,73 @@ test("the seven commands are the golden's, in its order, and each is contributed
   assert.equal(contributed.get("dbtS2.showRuns"), "Show Runs");
   const runMenu = manifest().contributes.menus["editor/title/run"].map((entry: { command: string }) => entry.command);
   for (const entry of DBT_COMMANDS.filter((entry) => entry.kind !== "buildProject")) assert.ok(runMenu.includes(entry.id), entry.id);
+});
+
+test("the three project commands are the golden's, in its order, each contributed for an open project", () => {
+  const titles = goldenBlocks("project commands")[0]
+    .split("\n")
+    .map((line) => line.split(/\s{2,}/)[0]);
+  assert.deepEqual(
+    PROJECT_TASKS.map((entry) => entry.title),
+    titles,
+  );
+  const contributed = new Map<string, string>(
+    manifest().contributes.commands.map((entry: { command: string; title: string }) => [entry.command, entry.title]),
+  );
+  const palette = new Map<string, string>(
+    manifest().contributes.menus.commandPalette.map((entry: { command: string; when: string }) => [entry.command, entry.when]),
+  );
+  for (const entry of PROJECT_TASKS) {
+    assert.equal(contributed.get(entry.id), entry.title);
+    assert.equal(palette.get(entry.id), "dbtS2.active", entry.id);
+  }
+});
+
+test("a project command that failed says so in the golden's words", () => {
+  assert.equal(taskFailed("Clean Project", 1), goldenBlocks("project commands")[5]);
+});
+
+test("the docs port is a whole number a program may listen on, else the default", () => {
+  const setting = manifest().contributes.configuration.properties["dbtS2.docs.port"];
+  assert.equal(setting.default, DEFAULT_DOCS_PORT);
+  assert.equal(readDocsPort(9001), 9001);
+  for (const unusable of [undefined, "9001", 80, 70000, 9001.5, Number.NaN]) assert.equal(readDocsPort(unusable), DEFAULT_DOCS_PORT);
+  assert.equal(readDocsPort(setting.minimum), setting.minimum);
+  assert.equal(readDocsPort(setting.maximum), setting.maximum);
+});
+
+test("waiting for the docs server ends with its first answer, when it stopped, or when the tries are used up", async () => {
+  const asked: number[] = [];
+  const wait = (stopAt: number) => ({ tries: 5, pause: async () => undefined, stopped: () => asked.length >= stopAt });
+  const answersAt = (turn: number) => async () => asked.push(asked.length) > turn;
+  assert.equal(await waitUntil(answersAt(2), wait(99)), true);
+  assert.equal(asked.length, 3);
+  asked.length = 0;
+  assert.equal(await waitUntil(answersAt(99), wait(99)), false);
+  assert.equal(asked.length, 5);
+  asked.length = 0;
+  assert.equal(await waitUntil(answersAt(99), wait(2)), false);
+  assert.equal(asked.length, 2);
+});
+
+test("a docs server that runs keeps the address it was started on, whatever the port setting says later", () => {
+  const first = { name: "first server" };
+  const other = { name: "another project's server" };
+  const servers = new DocsServers<{ name: string }>();
+  assert.equal(servers.urlOf("shop"), undefined);
+  assert.equal(servers.has("shop"), false);
+  servers.add("shop", first, "http://127.0.0.1:8580/");
+  servers.add("elsewhere", other, "http://127.0.0.1:8581/");
+  assert.equal(servers.has("shop"), true);
+  assert.equal(servers.urlOf("shop"), "http://127.0.0.1:8580/");
+  assert.deepEqual(servers.handles(), [first, other]);
+  // The end of one server leaves the other's address; the project is then free to start another.
+  servers.end(first);
+  assert.equal(servers.has("shop"), false);
+  assert.equal(servers.urlOf("shop"), undefined);
+  assert.equal(servers.urlOf("elsewhere"), "http://127.0.0.1:8581/");
+  servers.end(first);
+  assert.deepEqual(servers.handles(), [other]);
 });
 
 test("the dbt settings: a path only the user sets, and a list of arguments", () => {

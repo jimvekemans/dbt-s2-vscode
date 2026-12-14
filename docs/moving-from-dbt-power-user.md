@@ -42,7 +42,7 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | Format on save (`sqlfmt`) | The same `sqlfmt`, on save and with **Shift+Alt+F**. If the result would change more than layout, nothing is written and a message says why. | 0.4.0 |
 | The **Lineage** panel | The **Lineage** panel, with every column. **Column Trace** in the activity bar follows one column to its sources and its uses. *Show Column Impact* writes the list for a merge request. | 0.4.0 |
 | **Query Results** panel, row limit, export | **Results** panel; the limit is in its header (50, 200, 1,000 or 5,000); *Save as CSV…*, copy as TSV or Markdown. *Open SQL* shows exactly what was sent. | 0.4.0 |
-| Query history and bookmarks | *Show Statement Log*: everything dbt S2 sent, as SQL. No bookmarks. | 0.4.0 |
+| Query history and bookmarks | *Show Statement Log*: everything dbt S2 sent, as SQL. *Bookmark Query* (the **Bookmark** button of the Results panel) keeps the statement on screen under a name, and *Show Bookmarks* opens, copies, renames or deletes one. A bookmark is yours: it lives in the workspace state of VS Code, not in the repository. | 0.4.0, bookmarks 1.1.0 |
 | Completion of models, sources and macros | The same, and also columns with their types, CTEs, functions with their parameters, and the keywords SingleStore accepts at that place. | 0.4.0 |
 | Go to a model, source or macro | **F12**, as before. On a column, F12 goes to where it comes from and **Shift+F12** lists what uses it. | 0.4.0 |
 | Hover on a model or macro | A card on every name: columns with types, keys, what a macro renders to here. | 0.4.0 |
@@ -59,16 +59,20 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | *Apply defer configuration* | The setting `dbtS2.dbt.buildArgs`, for example `["--defer", "--state", "<folder>"]`. To run only what you changed, deferring to a state folder (`dbtS2.state.path`), choose the **Defer** mode in the **Modified** tab of the panel, which shows the command line before it runs. | 0.4.1, the Modified tab: after 0.10.0 |
 | *Profile CTEs* | *Explain Model* shows SingleStore's plan in the **Query Plan** view, with the steps that move rows between leaves marked; *Profile Model* runs the query once, after asking, and shows the rows and milliseconds of each step. | 0.5.0 |
 | *Generate Documentation YML* | The light bulb in a model: *Describe customer_keys in customer_keys.yml* where the model has no YAML entry, *Add 1 column to customers_current.yml* where its entry lacks columns (in the YAML file too). | 0.4.1 |
+| The documentation editor panel | The **Documentation** tab of the panel, or *Show Documentation*: the description of the model in the editor and one row per column, with its type, its tests and whether the YAML still matches the SQL. You type a description and save; dbt S2 writes it into the properties file and touches nothing else there. Nothing is generated for you. | 1.1.0 |
+| *View in dbt docs*, *Run Dbt Docs Generate* | *Open dbt Docs* starts `dbt docs serve` on this machine (`dbtS2.docs.port`) and shows dbt's own site in an editor tab; *Generate dbt Docs* runs `dbt docs generate`. | 1.1.0 |
+| *Convert to dbt Model* | *Convert to dbt Model*: the tables a query names by hand become `ref()` and `source()` calls where the project has them. In a model it is an edit you preview; scratch SQL is saved as a new model. A place is only written when the model still compiles to the same query, and the tables the project does not have are named, with *Add Missing Sources* one click away. | 1.1.0 |
+| Declaring a source by hand | *Add Missing Sources* lists the `source()` calls no YAML declares and the tables written by hand that no model writes, with who reads them, and writes the ones you tick into a sources file after a preview. *Add Source…* does it for one table; so does the light bulb on a table dbt S2 does not know. | 1.1.0 |
+| *Clean dbt Project* | *Clean Project*: `dbt clean`, after a question that names the folders. | 1.1.0 |
+| *Copy model name to clipboard* | *Copy Model Name*, in the editor's and the Explorer's context menu. | 1.1.0 |
 
 ## What is gone
 
 | In dbt Power User | Instead |
 |---|---|
-| The documentation editor panel, *View in dbt docs*, *Run Dbt Docs Generate* | Edit the YAML; the lint `yaml-column` says where it no longer matches the SQL. `dbt docs generate` in the terminal. |
-| *Convert to dbt Model*, generating a base model from a source | Nothing. |
-| *Clean dbt Project* | `dbt clean` in the terminal. |
-| *Copy model name to clipboard* | Nothing. |
-| Everything with Altimate in its name, notebooks, comments on docs, the BigQuery cost estimate | Nothing. They need an Altimate account or another warehouse. |
+| Generating a base model from a source | Nothing. |
+| Descriptions, tests or queries written by AI | Nothing. dbt S2 calls no language model and has no feature that writes from a prompt. |
+| Everything else with Altimate in its name, notebooks, comments on docs, the BigQuery cost estimate | Nothing. They need an Altimate account or another warehouse. |
 
 ## What works differently
 

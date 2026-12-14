@@ -2,12 +2,24 @@
 //! list columns, the tests that name them. Line by line, as the files are written:
 //! block style, lists in blocks or in brackets, names plain or quoted.
 
+mod config;
+mod scalar;
+mod sections;
+mod values;
+
 use std::ops::Range;
 use std::path::Path;
 
 use s2_sql::TextSpan;
 
 use crate::names::{find_words, same_column};
+
+pub(crate) use config::find_config_items;
+pub(crate) use scalar::{
+    BlockAllowed, DescriptionForm, find_description_form, indent_lines,
+    write_description_key,
+};
+pub(crate) use values::{ScalarStyle, ValueSpan};
 
 /// The keys that hold column names of a model.
 pub(crate) const KEY_SETTINGS: &[&str] = &[
@@ -70,8 +82,13 @@ pub(crate) struct ColumnEntry {
 impl<'a> YamlText<'a> {
     pub fn new(text: &'a str) -> YamlText<'a> {
         let mut lines = Vec::new();
-        let mut start = 0;
-        for raw in text.split_inclusive('\n') {
+        // A byte order mark is no part of the first line: what is written there reads as
+        // if it were not.
+        let mark = text
+            .strip_prefix('\u{feff}')
+            .map_or(0, |_| '\u{feff}'.len_utf8());
+        let mut start = mark;
+        for raw in text[mark..].split_inclusive('\n') {
             let line = raw.trim_end_matches(['\n', '\r']);
             let indent = line.len() - line.trim_start_matches(' ').len();
             let code_end = start + find_comment(line).unwrap_or(line.len());
@@ -139,7 +156,7 @@ impl<'a> YamlText<'a> {
 
     /// The lines under the line `key`, up to `limit`: the deeper ones, and the dashes
     /// at the key's own indent.
-    fn find_block_under(&self, key: usize, limit: usize) -> Range<usize> {
+    pub fn find_block_under(&self, key: usize, limit: usize) -> Range<usize> {
         let indent = self.indent(key);
         let end = (key + 1..limit)
             .find(|index| {
@@ -155,7 +172,7 @@ impl<'a> YamlText<'a> {
         key + 1..end
     }
 
-    fn find_item_named(
+    pub fn find_item_named(
         &self,
         within: Range<usize>,
         name: &str,
@@ -203,7 +220,7 @@ impl<'a> YamlText<'a> {
 
     /// The line of the `columns:` of the entry itself, not of a constraint or an index
     /// inside it.
-    fn find_columns_key(&self, entry: &Range<usize>) -> Option<usize> {
+    pub fn find_columns_key(&self, entry: &Range<usize>) -> Option<usize> {
         let indent = self.find_key_indent(entry);
         entry.clone().find(|index| {
             self.indent(*index) == indent
@@ -406,7 +423,9 @@ impl<'a> YamlText<'a> {
     /// The entry (model or source table) the line is in, with its section.
     pub fn find_entry_at(&self, line: usize) -> Option<(String, String, Range<usize>)> {
         for section in ["models", "snapshots", "seeds"] {
-            let (first, last) = self.find_section(section)?;
+            let Some((first, last)) = self.find_section(section) else {
+                continue;
+            };
             if !(first..last).contains(&line) {
                 continue;
             }
@@ -739,76 +758,4 @@ pub(crate) fn find_column_entry<'e>(
     columns
         .iter()
         .find(|entry| same_column(&entry.name, column))
-}
-
-/// The columns the key settings of the `config()` call of a template list.
-pub(crate) fn find_config_items(template: &str) -> Vec<KeyItem> {
-    let mut items = Vec::new();
-    for tag in s2_draft::scan_jinja(template).tags {
-        for called in tag.calls.iter().filter(|called| called.name == "config") {
-            let call = &template[called.at.start..called.call.end];
-            for key in KEY_SETTINGS {
-                let Some(value_at) = find_config_value(call, key) else {
-                    continue;
-                };
-                let value = read_config_value(&call[value_at..]);
-                read_list_items(value, called.at.start + value_at, key, &mut items);
-            }
-            if let Some(value_at) = find_config_value(call, "indexes") {
-                let value = read_config_value(&call[value_at..]);
-                read_index_columns(value, called.at.start + value_at, &mut items);
-            }
-        }
-    }
-    items
-}
-
-/// The names of `'columns': [...]` in the value of `indexes=`, written at `at`.
-fn read_index_columns(value: &str, at: usize, items: &mut Vec<KeyItem>) {
-    for found in crate::names::find_words(value, "columns") {
-        let rest = &value[found + "columns".len()..];
-        let rest = rest.strip_prefix(['\'', '"']).unwrap_or(rest);
-        let Some(after) = rest.trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let list = after.trim_start();
-        let list_at = value.len() - list.len();
-        let Some(close) = list.starts_with('[').then(|| list.find(']')).flatten()
-        else {
-            continue;
-        };
-        read_list_items(&list[..=close], at + list_at, "indexes", items);
-    }
-}
-
-/// Where the value of `key=` starts in the text of a call.
-fn find_config_value(call: &str, key: &str) -> Option<usize> {
-    for at in crate::names::find_words(call, key) {
-        let rest = &call[at + key.len()..];
-        let trimmed = rest.trim_start();
-        if let Some(value) = trimmed.strip_prefix('=')
-            && !value.starts_with('=')
-        {
-            return Some(call.len() - value.len());
-        }
-    }
-    None
-}
-
-/// The value up to the `,` or `)` that ends it, outside quotes and brackets.
-fn read_config_value(rest: &str) -> &str {
-    let mut depth = 0usize;
-    let mut quote: Option<char> = None;
-    for (offset, character) in rest.char_indices() {
-        match (quote, character) {
-            (Some(open), _) if character == open => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(character),
-            (None, '(' | '[' | '{') => depth += 1,
-            (None, ')' | ']' | '}') if depth > 0 => depth -= 1,
-            (None, ',' | ')') if depth == 0 => return &rest[..offset],
-            _ => {}
-        }
-    }
-    rest
 }

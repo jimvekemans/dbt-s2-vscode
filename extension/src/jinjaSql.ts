@@ -51,6 +51,13 @@ export function sqlFolders(projectYml: string | undefined): string[] {
   });
 }
 
+/** The folders of the project's models, relative to it: `model-paths` (or the older `source-paths`), else `models`. */
+export function modelFolders(projectYml: string | undefined): string[] {
+  const yml = projectYml ?? "";
+  const folders = topLevelList(yml, "model-paths") ?? topLevelList(yml, "source-paths") ?? [];
+  return folders.length > 0 ? folders : ["models"];
+}
+
 function isInside(file: string, dir: string): boolean {
   const relative = path.relative(dir, file);
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);

@@ -13,6 +13,7 @@ dbt S2 is a Visual Studio Code extension and a Rust language server for dbt v2 p
 - `server/` — Rust workspace (edition 2024, Rust `1.96` pinned in `server/rust-toolchain.toml`):
   - `bins/dbt-s2/` — the CLI and LSP entrypoint (`dbt-s2`).
   - `crates/` — `kit-log` and the `s2-*` libraries (`s2-engine`, `s2-sql`, `s2-lineage`, `s2-refactor`, `s2-lint`, `s2-complete`, `s2-diagnose`, `s2-format`, `s2-cards`, `s2-warehouse`, `s2-adbc`, `s2-live`, `s2-lsp`, etc.).
+  - `crates/kit-quality/` — the Rust quality gate (`quality-gate`, built on `syn`). It is a workspace of its own (`exclude`d in `server/Cargo.toml`, with its own `Cargo.lock`) and ships in no package: run it with `server/scripts/quality-gate.sh`, and its own tests with `cargo test --manifest-path crates/kit-quality/Cargo.toml` from `server/`.
 - `extension/` — VS Code extension (TypeScript client + esbuild webviews for Lineage, Query Plan, Results, and Modified), the pictures of the getting-started tour (`media/walkthrough/`), and unit/E2E harnesses (`test/`, `e2e/`, `dev/`).
 - `scripts/` — Docker build, SingleStore ADBC driver build, packaging, E2E, and release scripts.
 - `server/fixtures/` — synthetic dbt projects (`mini_vault`, `lint_vault`, `style_vault`, `live_shop`, etc.) and golden test files (`edit/goldens/`, `lint/goldens/`, `live/goldens/`).
@@ -92,25 +93,33 @@ Run these checks before opening a pull request:
    - `DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true` is required by `dbt-s2 --test preview` tests because the embedded dbt v2 fork treats SingleStore as an experimental adapter.
    - Unsetting `TMPDIR` (`env -u TMPDIR`) avoids `path must be shorter than SUN_LEN` (108-byte Unix socket limit) failures in `s2-lsp --test live_session` when your environment sets a long `TMPDIR`.
 
-2. **Extension build, typecheck, and unit tests:**
+2. **Rust quality gate:**
+
+   ```sh
+   server/scripts/quality-gate.sh
+   ```
+
+   It reads every `.rs` file with `syn` (no workspace build, a few seconds) and measures file and function length, cyclomatic complexity, nesting, parameters and a few house rules (`bool` parameters, `.unwrap()`, `Result<_, String>`, `*Manager` types, the `//!` header); `--help` lists each limit and how it is counted, and `server/crates/kit-quality/src/thresholds.rs` holds them, with looser ones for test code. Code from before the gate that breaks a limit is listed in `server/quality-baseline.txt` (taken from `master` at release 1.0.0), so a failure is a violation that is not listed or one that got worse, printed by check, worst first, as a clickable `file:line` with its value against the limit. Fix the code; run `server/scripts/quality-gate.sh --update-baseline` only to ratchet down (after removing violations, or after a reviewed move or rename) and read the diff of the baseline: a line that appears or grows needs its reason in the commit message.
+
+3. **Extension build, typecheck, and unit tests:**
 
    ```sh
    (cd extension && npm run build && npx tsc --noEmit && npm test)
    ```
 
-3. **CLI break-it suite:**
+4. **CLI break-it suite:**
 
    ```sh
    server/scripts/breakit.sh
    ```
 
-4. **Containerized VS Code E2E tests:**
+5. **Containerized VS Code E2E tests:**
 
    ```sh
    scripts/e2e.sh mini
    ```
 
-   Other offline scenarios: `packages`, `download`, `editor`, `lint`, `language`, `typing`, `completion`, `reading`, `format`, `rename`, `style` (plus `corpus` when `E2E_CORPUS=/path/to/dbt-project` is set). Once VS Code has been cached by a prior run, pass `E2E_NETWORK=none` to run offline. Reports and screenshots are written to `${E2E_REPORT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/reports/e2e}/<scenario>/`. `E2E_VSIX=<file>` runs a package other than `extension/dbt-s2-linux-x64-<version>.vsix`.
+   Other offline scenarios: `packages`, `download`, `editor`, `lint`, `language`, `typing`, `completion`, `reading`, `format`, `rename`, `style`, `authoring` (plus `corpus` when `E2E_CORPUS=/path/to/dbt-project` is set). Once VS Code has been cached by a prior run, pass `E2E_NETWORK=none` to run offline. Reports and screenshots are written to `${E2E_REPORT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/reports/e2e}/<scenario>/`. `E2E_VSIX=<file>` runs a package other than `extension/dbt-s2-linux-x64-<version>.vsix`.
 
 ### Tests that keep the package, the manifest and the schema in step
 
@@ -133,7 +142,7 @@ A pull request to `master` runs four lanes of `.github/workflows/ci.yml`. Each i
 |---|---|
 | `extension` | `(cd extension && npm ci && npm run build && npx tsc --noEmit && npm test)` |
 | `rust-fast` | `(cd server && cargo fmt --all -- --check)`, `scripts/check-versions.sh`, `scripts/third-party-notices.py --check`, `shellcheck -S error scripts/*.sh server/scripts/*.sh` |
-| `rust` | the Rust line of the checklist above, then `(cd server && cargo build -p dbt-s2)`, `DBT_S2_BIN=server/target/debug/dbt-s2 .claude/skills/run-dbt-s2-vscode/smoke-cli.sh` and `server/scripts/breakit.sh` |
+| `rust` | `server/scripts/quality-gate.sh`, `(cd server && cargo fmt --manifest-path crates/kit-quality/Cargo.toml -- --check && cargo clippy --manifest-path crates/kit-quality/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path crates/kit-quality/Cargo.toml)`, the Rust line of the checklist above, then `(cd server && cargo build -p dbt-s2)`, `DBT_S2_BIN=server/target/debug/dbt-s2 .claude/skills/run-dbt-s2-vscode/smoke-cli.sh` and `server/scripts/breakit.sh` |
 | `dco` | every commit needs a `Signed-off-by:` line: `git commit -s`, or for a whole branch `git rebase --signoff origin/master` |
 
 `scripts/e2e.sh` is not part of CI (it needs the packaged server and takes about an hour). The workflows use no secrets, and only `master` saves the Rust build cache.

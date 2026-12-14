@@ -11,10 +11,14 @@ import type { DbtRunEndedParams } from "./generated/DbtRunEndedParams";
 import type { DbtRunRow } from "./generated/DbtRunRow";
 import type { ModifiedCommandResult } from "./generated/ModifiedCommandResult";
 import type { ModifiedStepLine } from "./generated/ModifiedStepLine";
+import type { ProjectTaskKind } from "./generated/ProjectTaskKind";
+import type { ProjectTaskLine } from "./generated/ProjectTaskLine";
+import type { ProjectTaskParams } from "./generated/ProjectTaskParams";
 import type { DbtRuns as RunList } from "./generated/DbtRuns";
-import { DBT_COMMAND, DBT_RUN_ENDED, DBT_RUNS, SHOW_RUNS_COMMAND } from "./generated/methods";
+import { DBT_COMMAND, DBT_RUN_ENDED, DBT_RUNS, PROJECT_TASK, SHOW_RUNS_COMMAND } from "./generated/methods";
 import {
   BUILD_PROJECT_BUTTON,
+  CLEAN_PROJECT_BUTTON,
   DBT_COMMANDS,
   NOT_A_MODEL,
   RUN_AGAIN,
@@ -24,11 +28,13 @@ import {
   chooseDbtProgram,
   exitCodeOf,
   readBuildArgs,
+  readDocsPort,
   runActions,
   runPickItems,
   runSteps,
   targetQuestion,
   targetToConfirm,
+  taskFailed,
   withTargetAnswer,
 } from "./dbtText";
 import type { ProjectServer, Projects } from "./projects";
@@ -54,6 +60,13 @@ interface StartedRun {
   afterwards?: (exitCode: number) => void;
 }
 
+/** A project task that started: it leaves no results to read, so its end is its exit code alone. */
+interface StartedTask {
+  server: ProjectServer;
+  title: string;
+  ended: (exitCode: number) => void;
+}
+
 /** The model the command is for, or the project. */
 type Subject = { uri: vscode.Uri } | { model: string } | { project: true };
 
@@ -61,6 +74,7 @@ export class DbtRuns implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly lock = new RunLock();
   private readonly started = new Map<vscode.TaskExecution, StartedRun>();
+  private readonly startedTasks = new Map<vscode.TaskExecution, StartedTask>();
   /** Tasks of ours that ended before `executeTask` told us which task it started: their exit codes wait here. */
   private readonly endedEarly = new Map<vscode.TaskExecution, number | undefined>();
   private readonly ended = new vscode.EventEmitter<DbtRunEnded>();
@@ -147,6 +161,42 @@ export class DbtRuns implements vscode.Disposable {
     }
   }
 
+  /** The command line of a command of dbt that builds nothing, as the settings of the project's folder make it. */
+  async composeTask(server: ProjectServer, task: ProjectTaskKind): Promise<ProjectTaskLine> {
+    const config = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
+    const params: ProjectTaskParams = { task, docsPort: readDocsPort(config.get("docs.port")) };
+    return server.request<ProjectTaskLine>(PROJECT_TASK, params);
+  }
+
+  /**
+   * Runs a project task in a terminal, one run of a project at a time, after its question when it has one.
+   * Resolves with its exit code; `undefined` when it was declined or another run holds the project.
+   */
+  async runTask(server: ProjectServer, task: ProjectTaskKind): Promise<number | undefined> {
+    const line = await this.composeTask(server, task);
+    if (line.question !== null) {
+      const answer = await vscode.window.showWarningMessage(line.question, { modal: true }, CLEAN_PROJECT_BUTTON);
+      if (answer !== CLEAN_PROJECT_BUTTON) return undefined;
+    }
+    const started = new Date();
+    const refusal = this.lock.claim(line.project, server.projectDir, { title: line.title, since: started });
+    if (refusal !== undefined) {
+      void vscode.window.showWarningMessage(refusal);
+      return undefined;
+    }
+    const config = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
+    const runLine = { arguments: line.arguments, title: line.title, model: null };
+    return new Promise((resolve, reject) => {
+      vscode.tasks.executeTask(this.prepareTask(server, task, runLine, config)).then(
+        (execution) => this.trackTask(execution, { server, title: line.title, ended: resolve }),
+        (error) => {
+          this.lock.release(server.projectDir);
+          reject(error);
+        },
+      );
+    });
+  }
+
   /**
    * The runs of dbt for the modified nodes, one after the other: the clone first when there is one,
    * and the build only when it exited 0. One lock holds all of them.
@@ -179,19 +229,29 @@ export class DbtRuns implements vscode.Disposable {
     });
   }
 
+  private trackTask(execution: vscode.TaskExecution, task: StartedTask): void {
+    this.startedTasks.set(execution, task);
+    this.finishIfEnded(execution);
+  }
+
   /** Remembers a task that started; one that already ended is finished at once. */
   private track(execution: vscode.TaskExecution, run: StartedRun): void {
     this.started.set(execution, run);
+    this.finishIfEnded(execution);
+  }
+
+  private finishIfEnded(execution: vscode.TaskExecution): void {
     if (!this.endedEarly.has(execution)) return;
     const exitCode = this.endedEarly.get(execution);
     this.endedEarly.delete(execution);
     void this.finish(execution, exitCode);
   }
 
-  private prepareTask(
+  /** The task that runs `dbt` with the line's arguments, in the project's folder and environment. */
+  prepareTask(
     server: ProjectServer,
-    kind: DbtCommandKind,
-    line: RunLine,
+    kind: DbtCommandKind | ProjectTaskKind,
+    line: Pick<RunLine, "arguments" | "title" | "model">,
     config: vscode.WorkspaceConfiguration,
   ): vscode.Task {
     const program = chooseDbtProgram(config.get<string>("dbt.path"), server.folder.uri.fsPath, os.homedir());
@@ -206,10 +266,21 @@ export class DbtRuns implements vscode.Disposable {
     return task;
   }
 
+  private finishTask(execution: vscode.TaskExecution, task: StartedTask, exitCode: number | undefined): void {
+    this.startedTasks.delete(execution);
+    this.lock.release(task.server.projectDir);
+    const code = exitCodeOf(exitCode);
+    if (code !== 0) void vscode.window.showErrorMessage(taskFailed(task.title, code));
+    task.ended(code);
+  }
+
   private async finish(execution: vscode.TaskExecution, exitCode: number | undefined): Promise<void> {
+    const task = this.startedTasks.get(execution);
+    if (task) return this.finishTask(execution, task, exitCode);
     const run = this.started.get(execution);
     if (!run) {
-      if (execution.task.definition.type === TASK_TYPE) this.endedEarly.set(execution, exitCode);
+      // A background task (the docs server) is its starter's to follow, not a run to read.
+      if (execution.task.definition.type === TASK_TYPE && !execution.task.isBackground) this.endedEarly.set(execution, exitCode);
       return;
     }
     this.started.delete(execution);

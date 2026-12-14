@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { PANEL_VIEW_KEYS } from "../src/panelTabs";
 import { TOUR_STEPS } from "../src/tourText";
 
 // Runs as out/test/manifest.test.mjs: the extension's folder is two up.
@@ -68,9 +69,48 @@ test("every webview that esbuild builds is allowed into the package, script and 
 test("every file a panel loads from out/webview is built by esbuild", () => {
   const build = fs.readFileSync(dir("esbuild.mjs"), "utf8");
   const built = [...(/const webview = \{[\s\S]*?entryPoints: \{([^}]*)\}/.exec(build)?.[1] ?? "").matchAll(/(\w+):\s*"/g)].map((match) => match[1]);
-  for (const panel of ["modifiedPanel.ts", "planPanel.ts", "resultsPanel.ts", "lineagePanel.ts"]) {
+  for (const panel of ["modifiedPanel.ts", "docsPanel.ts", "planPanel.ts", "resultsPanel.ts", "lineagePanel.ts"]) {
     const source = fs.readFileSync(dir(`src/${panel}`), "utf8");
     for (const file of source.matchAll(/"(\w+)\.(?:js|css)"/g)) assert.ok(built.includes(file[1]), `${panel} loads ${file[1]}, which esbuild.mjs does not build`);
+  }
+});
+
+test("the Documentation tab is a panel container with one webview view, offered by its own key, and Show Documentation reaches it", () => {
+  const { viewsContainers, views, commands, menus } = manifest.contributes;
+  assert.equal(viewsContainers.panel.find((entry: { id: string }) => entry.id === "dbtS2Docs")?.title, "Documentation");
+  assert.deepEqual(views.dbtS2Docs, [{ type: "webview", id: "dbtS2.docs", name: "Documentation", when: PANEL_VIEW_KEYS.docs }]);
+  assert.equal(PANEL_VIEW_KEYS.docs, "dbtS2.docsView");
+  const command = commands.find((entry: { command: string }) => entry.command === "dbtS2.showDocs");
+  assert.deepEqual([command?.category, command?.title], ["dbt S2", "Show Documentation"]);
+  assert.ok(menus.commandPalette.some((entry: { command: string; when?: string }) => entry.command === "dbtS2.showDocs" && entry.when !== "false"), "in the Command Palette");
+  const context = menus["editor/context"].find((entry: { command: string }) => entry.command === "dbtS2.showDocs");
+  assert.ok(context, "in the editor's menu");
+  // The file types of its `when` are a model's SQL and a properties file, nothing else.
+  const pattern = /resourceExtname =~ \/(.+?)\/ /.exec(`${context.when} `)?.[1];
+  assert.ok(pattern, context.when);
+  for (const extension of [".sql", ".yml", ".yaml"]) assert.match(extension, new RegExp(pattern), extension);
+  for (const extension of [".md", ".csv", ".json", ".yml.bak", ".sqlx"]) assert.doesNotMatch(extension, new RegExp(pattern), extension);
+  assert.match(context.when, /dbtS2\.active/);
+  assert.match(context.when, /!dbtS2\.editorScratch/);
+});
+
+test("the extension has no AI integration: no language model, chat, tool or MCP contribution, and no dependency for one", () => {
+  for (const key of ["chatParticipants", "languageModelTools", "languageModelChatProviders", "languageModels", "mcpServerDefinitionProviders", "chatInstructions", "chatPromptFiles", "chatSkills"]) {
+    assert.equal(key in manifest.contributes, false, `contributes.${key}`);
+  }
+  assert.equal(manifest.dependencies, undefined, "the extension bundles its code: it has no runtime dependency");
+  const aiSetting = /\b(ai|llm|copilot|openai|anthropic|model provider|language model)\b/i;
+  for (const [name, setting] of Object.entries<{ description?: string; markdownDescription?: string }>(manifest.contributes.configuration.properties)) {
+    assert.doesNotMatch(`${name} ${setting.description ?? ""} ${setting.markdownDescription ?? ""}`, aiSetting, name);
+  }
+  assert.equal(manifest.extensionDependencies, undefined, "no other extension is needed, a chat one least of all");
+  assert.equal(manifest.enabledApiProposals, undefined);
+  // Every source of the extension and its webviews: no language-model or chat API of the editor, and no client of a provider.
+  const hook = /vscode\.(lm|chat)\b|LanguageModel(Chat|Tool|Text)|ChatParticipant|api\.(openai|anthropic)\.com|generativelanguage\.googleapis/;
+  const sources = fs.readdirSync(dir("src"), { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file));
+  assert.ok(sources.length > 100, "the walk found the sources");
+  for (const file of sources) {
+    assert.doesNotMatch(fs.readFileSync(dir(`src/${file}`), "utf8"), hook, file);
   }
 });
 

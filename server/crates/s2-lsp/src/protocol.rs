@@ -6,11 +6,16 @@
 //! Regenerate the TypeScript in `extension/src/generated/` after changing anything
 //! here: `cargo run -p s2-lsp --example export_typescript`.
 
-use std::fmt::Write;
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+
+mod authoring;
+mod project_task;
+mod typescript;
+
+pub use authoring::*;
+pub use project_task::*;
+pub use typescript::export_typescript;
 
 pub mod method {
     /// Notification, server to client: [`super::StatusParams`].
@@ -150,6 +155,29 @@ pub mod method {
     /// dbt for the modified nodes, as shown and as run. Refused when the plan reads a
     /// state folder that holds no `manifest.json`.
     pub const MODIFIED_COMMAND: &str = "dbtS2/modifiedCommand";
+    /// [`super::ProjectTaskParams`] → [`super::ProjectTaskLine`]: what a command of dbt
+    /// that builds nothing (clean, the docs site) gets as its arguments.
+    pub const PROJECT_TASK: &str = "dbtS2/projectTask";
+    /// No params → [`super::MissingSources`]: the `source()` calls no YAML declares and
+    /// the tables written by hand that no node of the project writes, with the sources
+    /// files of the project.
+    pub const MISSING_SOURCES: &str = "dbtS2/missingSources";
+    /// [`super::PlanSourcesParams`] → [`super::PlannedChange`]: the edit of the sources
+    /// files that declares the tables. Nothing is written.
+    pub const PLAN_SOURCES: &str = "dbtS2/planSources";
+    /// [`super::ConvertToModelParams`] → [`super::ConvertToModelResult`]: the tables a
+    /// file writes by hand, written as `ref()` and `source()` where the project has
+    /// them. Nothing is written.
+    pub const CONVERT_TO_MODEL: &str = "dbtS2/convertToModel";
+    /// [`super::ModelDocsParams`] → [`super::ModelDocs`], or null when the place is no
+    /// model or snapshot of the project: what the Documentation tab shows.
+    pub const MODEL_DOCS: &str = "dbtS2/modelDocs";
+    /// [`super::DescribeParams`] → [`super::PlannedChange`]: the edit of the properties
+    /// file that writes the descriptions. Nothing is written.
+    pub const DESCRIBE: &str = "dbtS2/describe";
+    /// [`super::NodeOfFileParams`] → [`super::NodeOfFile`], or null when the file is
+    /// no model, snapshot or seed of the project.
+    pub const NODE_OF_FILE: &str = "dbtS2/nodeOfFile";
 
     /// The error code of a request about a file without lineage; the error's `data`
     /// is a [`super::NoLineage`].
@@ -187,6 +215,9 @@ pub mod command {
     pub const BUILD_MODEL: &str = "dbtS2.buildModel";
     /// No arguments. The lens of a run's outcome.
     pub const SHOW_RUNS: &str = "dbtS2.showRuns";
+    /// Arguments: optionally a table as `database.table`. The code action on a table
+    /// the project does not have, and the Command Palette.
+    pub const ADD_SOURCE: &str = "dbtS2.addSource";
 }
 
 /// `initializationOptions` of the `initialize` request.
@@ -1924,145 +1955,4 @@ pub struct ModifiedCommandResult {
     pub steps: Vec<ModifiedStepLine>,
     /// The project's name.
     pub project: String,
-}
-
-/// Writes one `.ts` file per payload type, plus `methods.ts` with the method names.
-pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
-    let config = ts_rs::Config::new().with_out_dir(out_dir);
-    InitializationOptions::export_all(&config)?;
-    StatusParams::export_all(&config)?;
-    DocumentPosition::export_all(&config)?;
-    ColumnAt::export_all(&config)?;
-    TraceLevelParams::export_all(&config)?;
-    TraceLevel::export_all(&config)?;
-    NeighbourhoodParams::export_all(&config)?;
-    GraphPayload::export_all(&config)?;
-    ImpactReportParams::export_all(&config)?;
-    ImpactReport::export_all(&config)?;
-    CompiledSqlParams::export_all(&config)?;
-    CompiledSql::export_all(&config)?;
-    MapRangeParams::export_all(&config)?;
-    MappedRanges::export_all(&config)?;
-    CoverageSummary::export_all(&config)?;
-    NoLineage::export_all(&config)?;
-    ConnectionTarget::export_all(&config)?;
-    GoLiveParams::export_all(&config)?;
-    GoLiveResult::export_all(&config)?;
-    SyncCatalogResult::export_all(&config)?;
-    PreviewParams::export_all(&config)?;
-    PreviewResult::export_all(&config)?;
-    CheckParams::export_all(&config)?;
-    ScratchRunParams::export_all(&config)?;
-    ScratchFileRunParams::export_all(&config)?;
-    ScratchRunProgress::export_all(&config)?;
-    ScratchRunEnd::export_all(&config)?;
-    RunTargetParams::export_all(&config)?;
-    PlanParams::export_all(&config)?;
-    PlanResult::export_all(&config)?;
-    CheckResult::export_all(&config)?;
-    CellTextParams::export_all(&config)?;
-    CellText::export_all(&config)?;
-    StatementLog::export_all(&config)?;
-    RulesOptions::export_all(&config)?;
-    ShowRulesResult::export_all(&config)?;
-    ProjectFileStarter::export_all(&config)?;
-    SettingChangesNothing::export_all(&config)?;
-    TurnOffRuleParams::export_all(&config)?;
-    TurnOffRuleResult::export_all(&config)?;
-    TextAnalysedParams::export_all(&config)?;
-    ChunkPlanParams::export_all(&config)?;
-    ChunkPlanView::export_all(&config)?;
-    ExplainRuleParams::export_all(&config)?;
-    RuleExplanation::export_all(&config)?;
-    RefactorFileParams::export_all(&config)?;
-    RefactorFileResult::export_all(&config)?;
-    StyleEditorOptions::export_all(&config)?;
-    EditorOptions::export_all(&config)?;
-    FormatDocumentParams::export_all(&config)?;
-    FormatDocumentResult::export_all(&config)?;
-    TextEditView::export_all(&config)?;
-    ChangePlacesParams::export_all(&config)?;
-    DbtCommandParams::export_all(&config)?;
-    DbtCommandLine::export_all(&config)?;
-    DbtRunEndedParams::export_all(&config)?;
-    DbtRunEnded::export_all(&config)?;
-    DbtRuns::export_all(&config)?;
-    ModifiedNodesParams::export_all(&config)?;
-    ModifiedNodesResult::export_all(&config)?;
-    ModifiedCommandParams::export_all(&config)?;
-    ModifiedCommandResult::export_all(&config)?;
-    std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
-    Ok(())
-}
-
-fn render_method_names() -> String {
-    let names = [
-        ("STATUS", method::STATUS),
-        ("TEXT_ANALYSED", method::TEXT_ANALYSED),
-        ("COLUMN_AT", method::COLUMN_AT),
-        ("TRACE_LEVEL", method::TRACE_LEVEL),
-        ("NEIGHBOURHOOD", method::NEIGHBOURHOOD),
-        ("IMPACT_REPORT", method::IMPACT_REPORT),
-        ("COMPILED_SQL", method::COMPILED_SQL),
-        ("MAP_RANGE", method::MAP_RANGE),
-        ("COVERAGE", method::COVERAGE),
-        ("REINDEX", method::REINDEX),
-        ("INSTALL_PACKAGES", method::INSTALL_PACKAGES),
-        ("CONNECTION_TARGET", method::CONNECTION_TARGET),
-        ("GO_LIVE", method::GO_LIVE),
-        ("GO_OFFLINE", method::GO_OFFLINE),
-        ("SYNC_CATALOG", method::SYNC_CATALOG),
-        ("PREVIEW_ROWS", method::PREVIEW_ROWS),
-        ("CHECK_MODEL", method::CHECK_MODEL),
-        ("RUN_SCRATCH", method::RUN_SCRATCH),
-        ("RUN_SCRATCH_FILE", method::RUN_SCRATCH_FILE),
-        ("SCRATCH_RUN_PROGRESS", method::SCRATCH_RUN_PROGRESS),
-        ("RUN_TARGET", method::RUN_TARGET),
-        ("EXPLAIN_QUERY", method::EXPLAIN_QUERY),
-        ("PROFILE_QUERY", method::PROFILE_QUERY),
-        ("CELL_TEXT", method::CELL_TEXT),
-        ("STATEMENT_LOG", method::STATEMENT_LOG),
-        ("FORGET_WAREHOUSE_COLUMNS", method::FORGET_WAREHOUSE_COLUMNS),
-        ("CHUNK_PLAN", method::CHUNK_PLAN),
-        ("EXPLAIN_RULE", method::EXPLAIN_RULE),
-        ("REFACTOR_FILE", method::REFACTOR_FILE),
-        ("SETTING_CHANGES_NOTHING", method::SETTING_CHANGES_NOTHING),
-        ("TURN_OFF_RULE", method::TURN_OFF_RULE),
-        ("RULES_OPTIONS", method::RULES_OPTIONS),
-        ("SHOW_RULES", method::SHOW_RULES),
-        ("PROJECT_FILE_STARTER", method::PROJECT_FILE_STARTER),
-        ("EDITOR_OPTIONS", method::EDITOR_OPTIONS),
-        ("FORMAT_DOCUMENT", method::FORMAT_DOCUMENT),
-        ("CHANGE_PLACES", method::CHANGE_PLACES),
-        ("DBT_COMMAND", method::DBT_COMMAND),
-        ("DBT_RUN_ENDED", method::DBT_RUN_ENDED),
-        ("DBT_RUNS", method::DBT_RUNS),
-        ("MODIFIED_NODES", method::MODIFIED_NODES),
-        ("MODIFIED_COMMAND", method::MODIFIED_COMMAND),
-        ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
-        ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
-        ("RUN_SCRATCH_COMMAND", command::RUN_SCRATCH),
-        ("EXPLAIN_COMMAND", command::EXPLAIN),
-        ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
-        ("EXPLAIN_RULE_COMMAND", command::EXPLAIN_RULE),
-        ("REFACTOR_FILE_COMMAND", command::REFACTOR_FILE),
-        ("TURN_OFF_RULE_COMMAND", command::TURN_OFF_RULE),
-        ("SHOW_RULES_COMMAND", command::SHOW_RULES),
-        ("CREATE_PROJECT_FILE_COMMAND", command::CREATE_PROJECT_FILE),
-        ("BUILD_MODEL_COMMAND", command::BUILD_MODEL),
-        ("SHOW_RUNS_COMMAND", command::SHOW_RUNS),
-    ];
-    let mut text = String::from(
-        "// Generated by `cargo run -p s2-lsp --example export_typescript`. Do not edit.\n\n",
-    );
-    for (name, value) in names {
-        text.push_str(&format!("export const {name} = \"{value}\";\n"));
-    }
-    let _ = write!(
-        text,
-        "\n/** The error code of a request about a file without lineage; `data` is a \
-         `NoLineage`. */\nexport const NO_LINEAGE_ERROR = {};\n",
-        method::NO_LINEAGE_ERROR
-    );
-    text
 }

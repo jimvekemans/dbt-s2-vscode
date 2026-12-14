@@ -9,11 +9,12 @@ use lsp_types::{Diagnostic, NumberOrString, Range};
 pub const SETTLE_TIME: Duration = Duration::from_millis(1000);
 
 const TYPING_CODES: [&str; 2] = ["sql-syntax", "jinja"];
-const NAME_CODES: [&str; 4] = [
+const NAME_CODES: [&str; 5] = [
     "unknown-column",
     "ambiguous-column",
     "unknown-table",
     "not-a-ref",
+    "not-a-source",
 ];
 /// Problems that sit on the name of a call while its arguments are being typed: `sum(a`
 /// is not yet `sum(a, b)`.

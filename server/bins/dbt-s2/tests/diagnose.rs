@@ -338,6 +338,7 @@ fn golden_lines(stdout: &str) -> Vec<String> {
         "ambiguous-column",
         "unknown-table",
         "not-a-ref",
+        "not-a-source",
         "jinja",
         "unsupported-function",
         "argument-count",

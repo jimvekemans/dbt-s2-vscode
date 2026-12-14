@@ -1,0 +1,738 @@
+/* The Documentation tab. The colours, the buttons and the focus ring are those of the Results view (results.css) and of
+   the Modified tab: spaced on a 4 px grid, a 2 px radius, borders from the panel's and the inputs', and the accent only
+   on the primary button, the links and the focus ring. Nothing here is a fixed colour. */
+
+body {
+  --ok: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #388a34));
+  --fail: var(--vscode-testing-iconFailed, var(--vscode-charts-red, #e51400));
+  --edge: var(--vscode-panel-border, var(--vscode-contrastBorder, rgba(128, 128, 128, 0.25)));
+  --field-edge: var(--vscode-input-border, var(--edge));
+  --soft: color-mix(in srgb, var(--fg) 10%, transparent);
+  --row-hover: var(--vscode-list-hoverBackground, var(--hover));
+  --edit-mark: var(--vscode-editorGutter-modifiedBackground, var(--info));
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --pad: 12px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.docs {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* How a save went: outside what scrolls. A long refusal may not push the rows out of a low panel. */
+.live {
+  flex: none;
+  max-height: 72px;
+  overflow: auto;
+}
+
+/* A thin bar, always there: showing it moves nothing. */
+.load {
+  flex: none;
+  height: 2px;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+  background: linear-gradient(90deg, transparent, var(--vscode-progressBar-background, var(--focus)), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+}
+
+.load.on {
+  opacity: 1;
+  animation: progress 1.2s linear infinite;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+button {
+  font: inherit;
+}
+
+.link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  cursor: pointer;
+  text-align: left;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
+/* The model: its name and what it is, and what is to be saved. One row while it fits. */
+
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-height: 36px;
+  padding: 4px var(--pad);
+  border-bottom: 1px solid var(--edge);
+}
+
+.identity {
+  display: flex;
+  flex: 1 1 280px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.model-name {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.model-name .link-btn {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.model-name .link-btn:hover {
+  color: var(--vscode-textLink-foreground);
+}
+
+.file-link {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.file-link:hover {
+  color: var(--vscode-textLink-foreground);
+}
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  margin-left: auto;
+}
+
+.counter {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.problem {
+  color: var(--error);
+  font-size: 12px;
+}
+
+.summary .button {
+  height: 22px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 2px;
+  background: var(--soft);
+  color: var(--fg);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.pill-ok {
+  background: color-mix(in srgb, var(--ok) 20%, transparent);
+}
+
+.pill-warn {
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+}
+
+.pill-tag,
+.pill-test {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+
+/* Lines above the table that say something about the whole model. */
+
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px var(--pad);
+  border-bottom: 1px solid var(--edge);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.banner .icon {
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  color: var(--info);
+}
+
+.banner span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.banner-ok {
+  color: var(--fg);
+}
+
+.banner-ok .icon {
+  color: var(--ok);
+}
+
+.banner-error {
+  color: var(--fg);
+}
+
+.banner-error .icon {
+  color: var(--fail);
+}
+
+/* The description, the table, and the neighbours at its side while the tab is wide. */
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px;
+}
+
+.main {
+  min-width: 0;
+}
+
+.links {
+  min-width: 0;
+  padding: 4px var(--pad) 8px;
+  border-left: 1px solid var(--edge);
+}
+
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.description {
+  padding: 8px var(--pad) 12px;
+}
+
+.description .section-title,
+.links-block .section-title {
+  margin-bottom: 4px;
+}
+
+.links-block {
+  padding-top: 8px;
+}
+
+.count-badge {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: var(--soft);
+  color: var(--fg);
+  font-size: 11px;
+  font-weight: normal;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.plain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  line-height: 22px;
+}
+
+.neighbour {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  color: var(--fg);
+}
+
+.link-btn.neighbour {
+  color: var(--vscode-textLink-foreground);
+}
+
+.neighbour .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.neighbour-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.none {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tests {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* A description: edited where it is read. */
+
+.field-box {
+  min-width: 0;
+}
+
+.field {
+  display: block;
+  width: 100%;
+  min-height: 22px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--vscode-input-foreground, var(--fg));
+  font: inherit;
+  line-height: 18px;
+  resize: none;
+  field-sizing: content;
+}
+
+.field:hover:not([readonly]) {
+  border-color: var(--field-edge);
+}
+
+.field:focus {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+  background: var(--vscode-input-background, transparent);
+}
+
+.field[readonly] {
+  color: var(--muted);
+  cursor: default;
+}
+
+.field-box.large .field[readonly] {
+  resize: none;
+}
+
+.field::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--muted));
+}
+
+.field[aria-invalid="true"] {
+  border-color: var(--error);
+}
+
+.field-box.large .field {
+  min-height: 40px;
+  resize: vertical;
+  padding: 4px 8px;
+  border-color: var(--field-edge);
+  background: var(--vscode-input-background, transparent);
+}
+
+.field-note {
+  margin: 2px 6px 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.field-error {
+  color: var(--error);
+}
+
+/* The table */
+
+.columns {
+  padding-bottom: 8px;
+}
+
+.section-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 32px;
+  padding: 4px var(--pad);
+}
+
+.filter {
+  width: 200px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--vscode-input-border, var(--field-edge));
+  border-radius: 2px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font: inherit;
+}
+
+.filter::placeholder {
+  color: var(--vscode-input-placeholderForeground, var(--muted));
+}
+
+.filter:focus {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.chip {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--field-edge);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 100ms var(--ease), color 100ms var(--ease);
+}
+
+.chip:hover:not(.on) {
+  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+  color: var(--fg);
+}
+
+.chip.on {
+  background: var(--vscode-inputOption-activeBackground, var(--soft));
+  border-color: var(--vscode-inputOption-activeBorder, transparent);
+  color: var(--vscode-inputOption-activeForeground, var(--fg));
+}
+
+.filter-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.no-match {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px var(--pad);
+}
+
+.no-match p {
+  margin: 0;
+}
+
+.rows {
+  --cols: minmax(104px, 0.8fr) minmax(88px, 0.6fr) minmax(200px, 3fr) 132px minmax(96px, 1.2fr);
+}
+
+.rows-head,
+.row {
+  display: grid;
+  grid-template-columns: var(--cols);
+  align-items: start;
+  column-gap: 12px;
+  padding: 0 var(--pad);
+}
+
+.rows-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  align-items: center;
+  height: 22px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.row {
+  position: relative;
+  min-height: 28px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--cell-line);
+  /* A row off screen is not laid out or painted: 2,000 columns cost what the 20 in view cost. It stays in the tab order. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}
+
+.row:hover {
+  background: var(--row-hover);
+}
+
+/* A description that is changed and not saved: a mark at the row's edge, and the word for it. */
+.row.edited {
+  box-shadow: inset 2px 0 0 var(--edit-mark);
+}
+
+.rows-head > span,
+.row > span {
+  min-width: 0;
+}
+
+.name,
+.type {
+  padding-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 18px;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.type {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.c-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding-top: 1px;
+}
+
+.edited-mark {
+  color: var(--muted);
+  font-size: 11px;
+  font-style: italic;
+}
+
+.c-tests {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 1px;
+}
+
+/* States without a model */
+
+.empty {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px var(--pad);
+}
+
+.empty-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+  stroke-width: 1.1;
+}
+
+.empty-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.tone-failed .empty-icon,
+.tone-serverDown .empty-icon {
+  color: var(--fail);
+}
+
+.empty-text,
+.empty-detail {
+  margin: 0;
+  line-height: 20px;
+  text-wrap: pretty;
+}
+
+.empty-detail {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.empty .button {
+  flex: none;
+  height: 24px;
+  padding: 0 16px;
+}
+
+/* Loading */
+
+.skeleton-rows {
+  padding: 8px var(--pad);
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 28px;
+}
+
+.bone {
+  display: inline-block;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--soft);
+}
+
+.bone.grow {
+  flex: 1;
+  max-width: 320px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Narrower: the neighbours go under the table. */
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .links {
+    border-top: 1px solid var(--edge);
+    border-left: none;
+  }
+}
+
+/* Narrow: a column is a block of lines, the description under its name. */
+@media (max-width: 640px) {
+  .empty {
+    flex-direction: column;
+    text-align: center;
+  }
+
+  .rows {
+    --cols: minmax(0, 1fr) auto;
+  }
+
+  .rows-head {
+    display: none;
+  }
+
+  .row {
+    grid-template-areas:
+      "name type"
+      "desc desc"
+      "state tests";
+    row-gap: 2px;
+    padding-top: 4px;
+    padding-bottom: 6px;
+  }
+
+  .c-name {
+    grid-area: name;
+  }
+
+  .c-type {
+    grid-area: type;
+    justify-self: end;
+  }
+
+  .c-desc {
+    grid-area: desc;
+  }
+
+  .c-state {
+    grid-area: state;
+  }
+
+  .c-tests {
+    grid-area: tests;
+    justify-content: flex-end;
+  }
+
+  .filter {
+    flex: 1 1 100%;
+    width: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .load.on {
+    animation: none;
+    background-size: 100% 100%;
+    opacity: 0.6;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* High contrast: shapes need their outline, as nothing else sets them off. */
+body.vscode-high-contrast .pill,
+body.vscode-high-contrast .count-badge,
+body.vscode-high-contrast .chip,
+body.vscode-high-contrast .field-box.large .field {
+  border: 1px solid var(--vscode-contrastBorder);
+}
+
+body.vscode-high-contrast .field:hover:not([readonly]) {
+  border-color: var(--vscode-contrastActiveBorder, var(--focus));
+}
+
+body.vscode-high-contrast .row:hover {
+  outline: 1px dashed var(--vscode-contrastActiveBorder, var(--focus));
+  outline-offset: -1px;
+}
+
+body.vscode-high-contrast .row.edited {
+  box-shadow: inset 3px 0 0 var(--vscode-contrastActiveBorder, var(--focus));
+}

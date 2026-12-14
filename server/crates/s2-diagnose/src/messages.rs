@@ -89,6 +89,15 @@ pub(crate) fn not_a_ref(written: &str, model: &str) -> String {
 
 pub(crate) const WRAP_IN_REF: &str = "Wrap in ref()";
 
+pub(crate) fn not_a_source(written: &str, source: &str, table: &str) -> String {
+    format!(
+        "`{written}` is a source table of this project. Read it through `{}`, or dbt does not know this model reads it.",
+        source_call(source, table)
+    )
+}
+
+pub(crate) const WRAP_IN_SOURCE: &str = "Wrap in source()";
+
 pub(crate) fn ref_call(model: &str) -> String {
     format!("{{{{ ref('{model}') }}}}")
 }

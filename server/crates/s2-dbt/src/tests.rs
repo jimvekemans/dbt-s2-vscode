@@ -8,6 +8,8 @@ use chrono::{DateTime, FixedOffset};
 
 use crate::*;
 
+mod task;
+
 fn running() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/edit/running")
 }

@@ -12,6 +12,7 @@ mod completion;
 mod dbt_runs;
 mod describe;
 pub mod diagnose;
+mod docs;
 #[doc(hidden)]
 pub use buffer::fail_analysis_of;
 pub use errors::{
@@ -47,6 +48,7 @@ mod scratch_file_run;
 mod scratch_run;
 mod server;
 mod shown_sql;
+mod sources;
 mod stars;
 mod style;
 mod symbols;

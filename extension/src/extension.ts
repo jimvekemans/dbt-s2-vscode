@@ -1,8 +1,11 @@
 import * as vscode from "vscode";
 import { Binaries } from "./binaries";
+import { Bookmarks } from "./bookmarks";
 import { ChangePlaces } from "./changes";
 import { CompiledSqlViews } from "./compiled";
+import { Converts } from "./convert";
 import { DbtRuns } from "./dbtRun";
+import { DocsPanel } from "./docsPanel";
 import { registerGettingStarted } from "./gettingStarted";
 import { registerTour } from "./tour";
 import { registerImpact } from "./impact";
@@ -10,8 +13,10 @@ import { JinjaSqlLanguage } from "./language";
 import { LineagePanel } from "./lineagePanel";
 import { registerLint } from "./lint";
 import { LiveMode } from "./live";
+import { registerModelName } from "./modelName";
 import { ModifiedPanel } from "./modifiedPanel";
 import { Projects } from "./projects";
+import { ProjectTasks } from "./projectTasks";
 import { ReportDocuments } from "./reportDocuments";
 import { Checks } from "./check";
 import { QueryPlan } from "./plan";
@@ -19,6 +24,7 @@ import { FileRefactorings } from "./refactorFile";
 import { registerRules } from "./rules";
 import { ResultsPanel } from "./resultsPanel";
 import { RunTargets } from "./runTarget";
+import { Sources } from "./sources";
 import { StatusBar } from "./status";
 import { ColumnTrace } from "./trace";
 
@@ -44,11 +50,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const runs = new DbtRuns(projects, context.workspaceState);
   const refactors = new FileRefactorings(projects, reports);
   const runTargets = new RunTargets(projects, context.workspaceState, live);
+  const results = new ResultsPanel(context.extensionUri, projects, live, trace, runTargets);
+  // Each needs the other: the sources offer to convert the models that read them, and a conversion offers to declare its tables.
+  const converts: Converts = new Converts(projects, (server, tables) => sources.declareTables(server, tables));
+  const sources: Sources = new Sources(projects, (server, uris) => converts.convertModels(server, uris));
   context.subscriptions.push(
     binaries,
     changes,
     runs,
     refactors,
+    new ProjectTasks(projects, runs),
     output,
     projects,
     new JinjaSqlLanguage(projects),
@@ -59,15 +70,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     new Checks(projects),
     new QueryPlan(context.extensionUri, projects),
     runTargets,
-    new ResultsPanel(context.extensionUri, projects, live, trace, runTargets),
+    results,
+    new Bookmarks(projects, context.workspaceState, () => results.shownResult()),
+    converts,
+    sources,
     new LineagePanel(context.extensionUri, projects),
     new ModifiedPanel(context.extensionUri, projects, runs, context.workspaceState),
+    new DocsPanel(context.extensionUri, projects),
     new CompiledSqlViews(projects),
     registerImpact(projects, reports),
     registerLint(context.extension, projects, reports),
     registerRules(projects, reports),
     registerGettingStarted(context),
     registerTour(projects),
+    registerModelName(projects),
   );
   await projects.discover();
   return { projects, changes, runs, refactors };

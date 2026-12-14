@@ -660,6 +660,241 @@ Where: a file named like the model, next to it. Only when the folder has exactly
 with a `models:` list does the entry go to the end of that list instead. `data_type` is written
 for every column only when the model's contract is enforced.
 
+## declare sources
+
+*Add Source* and *Add Missing Sources* write the tables a project reads into a YAML file of
+its folders of models, as one change the editor shows in its preview. Nothing is written
+before the person says yes, and nothing is read from the warehouse to write it: the columns
+are the ones dbt S2 already holds from the last time it was live.
+
+The edit splices lines into the file as it is. What is not a source is not touched, and
+neither is a comment or a blank line. A table goes where its neighbours are written, at their
+indent. The titles, one table, several tables in one file, several files:
+
+```
+Declare raw.invoices in models/sources.yml
+```
+
+```
+Declare 3 tables in models/sources.yml
+Declare 4 tables in 2 files
+```
+
+Four shapes of file. The source is in the file already: the table goes at the end of its
+`tables:`, written as the tables above it, with the columns the warehouse gave when the file
+writes columns (and their `data_type` when the file writes it):
+
+```
+      - name: invoices
+        columns:
+          - name: invoice_id
+            data_type: bigint
+          - name: amount
+            data_type: decimal(18,2)
+```
+
+The file has `sources:` and not this source: a new entry at the end of the list, with the keys
+its neighbours write. SingleStore has no schema level, so a project writes `database:` and
+`schema:` with the same value:
+
+```
+  - name: shop
+    database: raw_shop
+    schema: raw_shop
+    tables:
+      - name: orders
+```
+
+A YAML file without `sources:` gets the section appended, after a blank line:
+
+```
+
+sources:
+  - name: raw
+    database: raw_vault
+    schema: raw_vault
+    tables:
+      - name: invoices
+```
+
+A file that does not exist is created with `version: 2` and the list, `database:` and
+`schema:` both written:
+
+```
+version: 2
+
+sources:
+  - name: raw
+    database: raw_vault
+    schema: raw_vault
+    tables:
+      - name: invoices
+```
+
+Refused, each with one sentence that says where to add the table by hand. The sentences name
+the file as the project writes its path:
+
+```
+models/brackets.yml lists its sources in brackets: add the table there by hand.
+models/brackets.yml writes the source raw in brackets: add the table there by hand.
+models/brackets.yml lists the tables of raw in brackets: add the table there by hand.
+models/anchors.yml uses a YAML anchor or alias in its sources: add the table there by hand.
+macros/sources.yml is not in a folder of models, where sources are declared.
+models/sources.txt is not a YAML file: sources are declared in .yml or .yaml files.
+raw.hub_customer is declared already in models/sources.yml.
+The table name "a\nb" is not one plain line of text.
+models/linked.yml is a link to a file outside the project, and dbt S2 does not write there.
+models/pipe.yml cannot be read as text.
+```
+
+The light bulb on a table nothing near names, a hint of `unknown-table`:
+
+```
+Add raw_vault.invoices as a source…
+```
+
+## convert to model
+
+*Convert to dbt Model* writes every table of a file that the project has, written by its name,
+as `ref()` (a model, a seed or a snapshot) or `source()` (a source). Names that Jinja wrote
+stay. The model is rendered again with the edits: every render has to compile to the same query,
+the names compared exactly, a name without its database as the default database. A place that
+does not hold stays as it was written, and the answer says so.
+
+What is said when something was written, and when nothing was:
+
+```
+Wrote 1 table as ref().
+Wrote 2 tables as source().
+Wrote 3 tables as ref() or source().
+No table is written as ref() or source().
+```
+
+When a place stays:
+
+```
+Wrote 1 table as ref(). Left as written: RAW_VAULT.hub_customer on line 3 (it would compile to other SQL).
+```
+
+Scratch SQL, an untitled editor or a `.sql` file outside the folders of models, is made the
+text of a model: one statement that is a select, written with its closing `;` left out. Its
+tables are written the same way and proven without the engine, by filling `ref` and `source`
+in again and reading the same tree. What is refused, each with its sentence:
+
+```
+There is no SQL statement here to make a model of.
+A model is one select, and this has 2 statements.
+A model is one select, and this statement is not one: it starts with `insert`.
+This SQL has an error on line 2. Fix it first: a model is only made from SQL that reads.
+A Jinja tag of this SQL is not closed. Close it first: a model is only made from SQL that reads.
+macros/import_chunked.sql is not a model of the project: Convert to dbt Model works on a model, or on SQL outside the project.
+```
+
+## describe
+
+The Documentation tab saves what a person typed as one edit of the properties file, made at
+once, with no preview, and saved by the tab. Only a description that differs from what the
+file says is written, and nothing else in the file moves: not a comment, a blank line, the
+line ends (`\r\n` stays), a byte order mark or a line the edit does not touch. The YAML is
+read line by line and never read and written back.
+
+The title of the change: where the entry stands, then where an entry goes when the model has
+none, as *Describe customer_keys in customer_keys.yml* puts it (the one `models:` list of the
+folder, else a file named like the model):
+
+```
+Describe hub_customer in hub_customer.yml
+Describe customer_keys in customer_keys.yml
+Describe customer_keys in customers_current.yml
+```
+
+What the tab says afterwards:
+
+```
+Wrote 1 description to models/raw_vault/hub_customer.yml.
+Wrote 3 descriptions to models/raw_vault/hub_customer.yml.
+Nothing to write: the descriptions are as the project has them already.
+```
+
+A description is replaced over its whole value, whether it was written bare, in single or
+double quotes, over several lines, or as a block (`|`, `|-`, `>`, `>-`); a comment after it
+stays. A key the entry does not have is added after its `- name:` line, at the indent of the
+keys. A text of one line is written bare when YAML reads it back as it is, else in double
+quotes; a text with line breaks is a `|-` block two columns in from its key, and where a block
+would not keep it as it is, one line in double quotes with `\n`. An empty text is `""`, and
+nothing at all where there is no key. `hub_customer.yml` after a save of the description of
+the model (two lines), of `customer_bk` (`yes`) and of `dv_load_ts` (empty):
+
+```
+version: 2
+
+models:
+  - name: hub_customer
+    description: |-
+      One row per customer.
+      hub_customer_hkey is the MD5 of customer_bk.
+    config:
+      materialized: incremental
+      unique_key: hub_customer_hkey
+      shard_key: [hub_customer_hkey]
+      sort_key: [dv_load_ts, hub_customer_hkey]
+    columns:
+      - name: hub_customer_hkey
+        description: The key every satellite and link of the customer carries.
+        data_type: char(32)
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_bk
+        description: "yes"
+        data_type: varchar(40)
+      - name: dv_load_ts
+        description: ""
+        data_type: datetime(6)
+```
+
+A column the entry does not list yet is added as *Add 1 column to customers_current.yml* adds
+it, with its description. A model without an entry gets one where *Describe customer_keys in
+customer_keys.yml* puts it, listing every column the model returns, with what was typed in
+it:
+
+```
+version: 2
+
+models:
+  - name: customer_keys
+    description: One row per customer.
+    columns:
+      - name: hub_customer_hkey
+        description: ""
+      - name: customer_bk
+        description: The customer number.
+```
+
+Refused, each with one sentence that says where to change the description by hand. The
+sentences name the file as the project writes its path:
+
+```
+models/marts/braces.yml writes the entry of braced in braces: change its descriptions there by hand.
+models/marts/brackets.yml writes the columns of bracketed in brackets or braces: change their descriptions there by hand.
+models/marts/anchors.yml uses a YAML anchor or alias in the entry of anchored: change its descriptions there by hand.
+models/marts/linked.yml is a link to a file outside the project, and dbt S2 does not write there.
+models/marts/lists.yml lists its models in brackets: add the entry of listed there by hand.
+models/marts/customer_keys.yml exists already and has no list to put the entry of customer_keys in: add it there by hand.
+nobody is not a column of customer_orders: the model does not return it and its properties file does not list it.
+hub_customer_hkey is named twice in what is to be saved.
+The description of hub_customer is written with Jinja or in a form dbt S2 does not rewrite, so it cannot be changed from here: change it in models/raw_vault/hub_customer.yml.
+The description of customer_bk is written with Jinja or in a form dbt S2 does not rewrite, so it cannot be changed from here: change it in models/raw_vault/hub_customer.yml.
+The description of customer_bk is 8193 bytes long: a description is at most 8192 bytes.
+The description of customer_bk has a control character: only line feeds and tabs are written.
+2001 columns are named, and one save writes 2000 at most.
+The column name "a\nb" is not one plain line of text.
+model.rename_vault.nowhere is not a model or snapshot of this project, so there is nothing to describe in it.
+```
+
+A description written with Jinja (`{{ doc('x') }}`) is shown as dbt renders it and cannot be
+changed from here. Nothing of this is read from the warehouse.
+
 ## in the editor
 
 - F2, a name, Enter. A change inside one file is applied at once. A change that leaves the

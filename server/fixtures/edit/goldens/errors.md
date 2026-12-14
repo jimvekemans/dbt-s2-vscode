@@ -29,6 +29,7 @@ unknown-column        warning  a column none of the inputs has
 ambiguous-column      warning  a column more than one input has
 unknown-table         warning  a name after FROM or JOIN that is no CTE, model or source
 not-a-ref             warning  a model read by its table name instead of through ref()
+not-a-source          warning  a source table read by its table name instead of through source()
 jinja                 error    a Jinja tag that is not complete or does not render
 unsupported-function  error    a function SingleStore refuses in a query
 argument-count        error    a function called with a number of arguments it never takes
@@ -123,6 +124,21 @@ Fix:
 
 ```
 Wrap in ref()
+```
+
+## not-a-source
+
+Line 2, `{{ ref('hub_customer') }}` replaced by `raw_vault.hub_customer`, a table the project
+declares as a source. Place `2:19-2:41`. The fix writes the call that declares it.
+
+```
+`raw_vault.hub_customer` is a source table of this project. Read it through `{{ source('raw', 'hub_customer') }}`, or dbt does not know this model reads it.
+```
+
+Fix:
+
+```
+Wrap in source()
 ```
 
 ## sql-syntax

@@ -12,6 +12,7 @@ mod files;
 mod message;
 mod outcome;
 mod runs;
+mod task;
 mod text;
 mod yaml_place;
 
@@ -29,6 +30,10 @@ pub use runs::{
     KEPT_RUNS, KeptModel, OUTCOMES_FILE, RUNS_FILE, RunEntry, keep_run, read_outcomes,
     read_runs, write_kept_command_line, write_modified_command_line, write_outcomes,
     write_runs, write_runs_rows,
+};
+pub use task::{
+    CleanTargets, DOCS_HOST, DocsPort, ProjectTask, TaskRequest,
+    compose_task_arguments, read_clean_targets, write_clean_question, write_docs_url,
 };
 pub use text::{
     EndMessage, EndSeverity, Since, write_build_project_question, write_duration,

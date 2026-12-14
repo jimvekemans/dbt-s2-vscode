@@ -1,6 +1,7 @@
 //! Changes to a dbt project that are proven before they are offered: rename a column,
 //! a CTE, an alias, a model, a macro; expand a `*`; write the table before column
-//! names; add columns and entries to YAML (pure, no I/O).
+//! names; add columns and entries to YAML; declare sources; write the tables of a file
+//! as `ref()` and `source()` (pure, no I/O).
 //!
 //! A [`World`] holds what the caller has: the traced project, its files, and a
 //! renderer ([`RenderModel`]). [`find_thing`] says what is under the cursor,
@@ -11,7 +12,10 @@
 mod cascade;
 mod changes;
 mod column;
+mod convert;
+mod describe;
 mod find;
+mod hand_reads;
 mod inline;
 mod listed;
 mod macros;
@@ -25,6 +29,8 @@ mod reach;
 mod refusal;
 mod report;
 mod routines;
+mod sources;
+mod splice;
 mod star;
 mod style;
 mod syntax;
@@ -40,6 +46,16 @@ mod tests;
 pub use changes::{
     ChangeSet, ColumnHolder, Edit, FileRename, HandPlace, LookPlace, NewFile,
     OtherPlaces, Proof, RenamedColumn, apply_edits,
+};
+pub use convert::{
+    Conversion, ConvertRefusal, LeftTable, Replaced, ScratchConversion,
+    describe_conversion, plan_convert, plan_convert_scratch,
+};
+pub use describe::{
+    ColumnText, DescribePlan, DescribeRefusal, DescriptionText, Descriptions,
+    EntryPlace, ListedColumn, MOST_COLUMNS_PER_SAVE, MOST_DESCRIPTION_BYTES,
+    ModelDescriptions, find_entry_node_at, is_documentable, plan_describe,
+    plan_descriptions, read_descriptions,
 };
 pub use find::find_thing;
 pub use ports::{OpenModel, ProjectFiles, RenderFailure, RenderModel, World};
@@ -60,6 +76,11 @@ pub use qualify::plan_qualify;
 pub use refusal::{FileLine, Refusal, describe_refusal};
 pub use report::describe_change_set;
 pub use routines::verify_routine_change;
+pub use sources::{
+    MissingKind, MissingSource, NameOf, ReadPlace, SourceFile, SourceToAdd,
+    SourcesRefusal, find_missing_sources, find_new_sources_file, find_source_files,
+    plan_add_sources,
+};
 pub use star::{count_star_columns, plan_expand_star};
 pub use style::{
     AliasAsSettings, AliasStyle, AvoidedFunction, CaptureGuard, CasePreference,

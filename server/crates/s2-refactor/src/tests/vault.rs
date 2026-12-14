@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use s2_catalog::{DatabaseName, RelationKey};
+use s2_catalog::{Catalog, DatabaseName, RelationKey};
 use s2_graph::{IndexedProject, NodeLineage, index_project};
 use s2_project::{
     DeclaredColumn, Materialization, NodeConfig, NodeId, NodeKind, ProjectError,
@@ -220,6 +220,17 @@ impl Vault {
             files.insert(PathBuf::from(path), text.to_string());
         }
         Vault::from_files(files)
+    }
+
+    /// The project once the warehouse has given these columns.
+    pub fn with_warehouse(mut self, schemas: Catalog) -> Vault {
+        let mut source = FixedSource {
+            snapshot: self.project.snapshot.clone(),
+        };
+        self.project
+            .apply_warehouse_schemas(&mut source, schemas)
+            .unwrap();
+        self
     }
 
     /// A project without these files.

@@ -1,5 +1,5 @@
-//! Columns and tables a query names: unknown, ambiguous, or a model read by its table
-//! name. Nothing is said about what is not known.
+//! Columns and tables a query names: unknown, ambiguous, or a model or a source read by
+//! its table name. Nothing is said about what is not known.
 
 use s2_catalog::{Completeness, RelationKey};
 use s2_lineage::{
@@ -51,7 +51,7 @@ pub(crate) fn check_names(
         }
     }
     if let TextKind::Model { relation } = &world.kind {
-        problems.extend(check_refs(text, lineage, world, relation));
+        problems.extend(check_hand_written_tables(text, lineage, world, relation));
     }
     problems
 }
@@ -274,8 +274,8 @@ fn find_near_relation(
     ))
 }
 
-/// A model of the project read by its table name, written by hand.
-fn check_refs(
+/// A model or a source table of the project read by its table name, written by hand.
+fn check_hand_written_tables(
     text: &SqlText,
     lineage: &QueryLineage,
     world: &World,
@@ -295,21 +295,49 @@ fn check_refs(
         if world.is_produced(at) || same_relation(key, own) {
             continue;
         }
-        let Some(model) = world
-            .models
-            .iter()
-            .find(|model| same_relation(&model.relation, key))
-        else {
-            continue;
-        };
         let written = text.slice(at);
-        let message = messages::not_a_ref(written, &model.name);
-        let fix = change_to(
-            at,
-            messages::WRAP_IN_REF.to_string(),
-            messages::ref_call(&model.name),
+        problems.extend(
+            describe_not_a_ref(world, key, written, at)
+                .or_else(|| describe_not_a_source(world, key, written, at)),
         );
-        problems.push(problem(ProblemCode::NotARef, message, at, vec![fix]));
     }
     problems
+}
+
+fn describe_not_a_ref(
+    world: &World,
+    key: &RelationKey,
+    written: &str,
+    at: TextSpan,
+) -> Option<Problem> {
+    let model = world
+        .models
+        .iter()
+        .find(|model| same_relation(&model.relation, key))?;
+    let message = messages::not_a_ref(written, &model.name);
+    let fix = change_to(
+        at,
+        messages::WRAP_IN_REF.to_string(),
+        messages::ref_call(&model.name),
+    );
+    Some(problem(ProblemCode::NotARef, message, at, vec![fix]))
+}
+
+fn describe_not_a_source(
+    world: &World,
+    key: &RelationKey,
+    written: &str,
+    at: TextSpan,
+) -> Option<Problem> {
+    let source = world
+        .sources
+        .iter()
+        .find(|source| same_relation(&source.relation, key))?;
+    let message = messages::not_a_source(written, &source.source, &source.table);
+    let fix = change_to(
+        at,
+        messages::WRAP_IN_SOURCE.to_string(),
+        messages::source_call(&source.source, &source.table),
+    );
+    Some(problem(ProblemCode::NotASource, message, at, vec![fix]))
 }

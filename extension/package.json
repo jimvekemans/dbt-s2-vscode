@@ -2,7 +2,7 @@
   "name": "dbt-s2",
   "displayName": "dbt S2",
   "description": "Column-level lineage for dbt projects on SingleStore, offline, and rows from the warehouse when you go live.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "jimvekemans",
   "license": "Apache-2.0",
   "icon": "media/icon.png",
@@ -243,6 +243,17 @@
         "category": "dbt S2"
       },
       {
+        "command": "dbtS2.bookmarkQuery",
+        "title": "Bookmark Query",
+        "category": "dbt S2",
+        "icon": "$(bookmark)"
+      },
+      {
+        "command": "dbtS2.showBookmarks",
+        "title": "Show Bookmarks",
+        "category": "dbt S2"
+      },
+      {
         "command": "dbtS2.forgetWarehouseColumns",
         "title": "Forget Warehouse Columns",
         "category": "dbt S2"
@@ -299,6 +310,21 @@
         "category": "dbt S2"
       },
       {
+        "command": "dbtS2.cleanProject",
+        "title": "Clean Project",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.generateDocs",
+        "title": "Generate dbt Docs",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.openDocs",
+        "title": "Open dbt Docs",
+        "category": "dbt S2"
+      },
+      {
         "command": "dbtS2.refactorFile",
         "title": "Refactor File",
         "category": "dbt S2"
@@ -340,6 +366,33 @@
       {
         "command": "dbtS2.runAllModified",
         "title": "Run All Modified",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.copyModelName",
+        "title": "Copy Model Name",
+        "category": "dbt S2",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "dbtS2.showDocs",
+        "title": "Show Documentation",
+        "category": "dbt S2",
+        "icon": "$(book)"
+      },
+      {
+        "command": "dbtS2.addMissingSources",
+        "title": "Add Missing Sources",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.addSource",
+        "title": "Add Source…",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.convertToModel",
+        "title": "Convert to dbt Model",
         "category": "dbt S2"
       },
       {
@@ -409,6 +462,14 @@
           "when": "false"
         },
         {
+          "command": "dbtS2.bookmarkQuery",
+          "when": "dbtS2.hasResult"
+        },
+        {
+          "command": "dbtS2.showBookmarks",
+          "when": "dbtS2.active"
+        },
+        {
           "command": "dbtS2.showChunkPlan",
           "when": "dbtS2.active"
         },
@@ -449,6 +510,18 @@
           "when": "dbtS2.active"
         },
         {
+          "command": "dbtS2.cleanProject",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.generateDocs",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.openDocs",
+          "when": "dbtS2.active"
+        },
+        {
           "command": "dbtS2.refactorFile",
           "when": "dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch"
         },
@@ -479,6 +552,26 @@
         {
           "command": "dbtS2.runAllModified",
           "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.copyModelName",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch"
+        },
+        {
+          "command": "dbtS2.showDocs",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.addMissingSources",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.addSource",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.convertToModel",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql || dbtS2.editorScratch"
         },
         {
           "command": "dbtS2.tourCompiledSql",
@@ -528,6 +621,21 @@
           "command": "dbtS2.refactorFile",
           "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@7"
+        },
+        {
+          "command": "dbtS2.copyModelName",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
+          "group": "dbtS2@8"
+        },
+        {
+          "command": "dbtS2.showDocs",
+          "when": "dbtS2.active && resourceScheme == file && resourceExtname =~ /^\\.(sql|ya?ml)$/ && !dbtS2.editorScratch",
+          "group": "dbtS2@9"
+        },
+        {
+          "command": "dbtS2.convertToModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch || dbtS2.editorScratch",
+          "group": "dbtS2@10"
         }
       ],
       "editor/title": [
@@ -540,6 +648,20 @@
           "command": "dbtS2.switchCompiledVersion",
           "when": "resourceScheme == dbt-s2-compiled && dbtS2.compiledHasVariants",
           "group": "navigation@90"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "dbtS2.copyModelName",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "1_cutcopypaste@9"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "dbtS2.copyModelName",
+          "when": "dbtS2.active && resourceExtname == .sql && !explorerResourceIsFolder",
+          "group": "6_copypath@9"
         }
       ],
       "editor/title/run": [
@@ -655,6 +777,11 @@
           "id": "dbtS2Modified",
           "title": "Modified",
           "icon": "media/activity.svg"
+        },
+        {
+          "id": "dbtS2Docs",
+          "title": "Documentation",
+          "icon": "media/activity.svg"
         }
       ]
     },
@@ -693,6 +820,14 @@
           "id": "dbtS2.modified",
           "name": "Modified",
           "when": "dbtS2.modifiedView"
+        }
+      ],
+      "dbtS2Docs": [
+        {
+          "type": "webview",
+          "id": "dbtS2.docs",
+          "name": "Documentation",
+          "when": "dbtS2.docsView"
         }
       ]
     },
@@ -1721,6 +1856,14 @@
           },
           "default": [],
           "markdownDescription": "Extra arguments for every run of dbt, after the ones dbt S2 gives (`--target`, `--profiles-dir`, `--vars`). A flag here wins over the same flag of dbt S2's; `--select` is the command's own and is left out. When a workspace sets a target here (`--target` or `-t`), dbt S2 asks before the first dbt command in that folder, and again for another target.",
+          "scope": "resource"
+        },
+        "dbtS2.docs.port": {
+          "type": "integer",
+          "default": 8580,
+          "minimum": 1024,
+          "maximum": 65535,
+          "markdownDescription": "The port `dbt docs serve` listens on when *Open dbt Docs* starts it, on this machine only (`127.0.0.1`). Set another one when something else uses 8580, or for a second project in another window.",
           "scope": "resource"
         },
         "dbtS2.state.path": {
