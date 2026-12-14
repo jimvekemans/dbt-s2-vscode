@@ -44,6 +44,27 @@ Build Project            dbt build
 And *Show Runs*. Above the first line of a model, one lens: `Build` (it runs *Build Model*);
 after a run the outcome stands beside it (section "on the model").
 
+*Build with Options…*, in the same run menu, builds the model with what you tick: the models
+it reads, the models that read it, and a full refresh, which rebuilds incremental models and
+seeds from scratch. The neighbours choose one of the four build commands above; a full
+refresh adds `--full-refresh` last, after `dbtS2.dbt.buildArgs`, unless they hold
+`--full-refresh` or `-f` already, and the title says so:
+
+```
+Build Model stg_orders (full refresh)               dbt build --select stg_orders --full-refresh
+Build with Downstream stg_orders (full refresh)     dbt build --select stg_orders+ --full-refresh
+```
+
+*Run Model* takes it too (`dbt run --select stg_orders --full-refresh`). *Test Model* does
+not, since `dbt test` has no such flag:
+
+```
+dbt S2 cannot run Test Model with a full refresh: dbt test does not take --full-refresh.
+```
+
+*Show Runs* keeps it: the row's title ends in `(full refresh)`, its detail line in
+`--full-refresh`, and *Run Again* runs it with the flag again.
+
 On a file that is no model, snapshot or seed of the project (a macro, a singular test, an
 analysis, a YAML file) the six model commands answer `dbt S2: open a model of the project first.`
 A model whose name starts with `-` is refused, since dbt would read it as a flag:
@@ -347,7 +368,7 @@ A run that stopped before any model reads `stopped before any model ran` there, 
 nothing to do `nothing to do`. Its detail line is the command and its selection, without the
 settings: `dbt run --select stg_orders`. Choosing a row offers `Run Again` and
 `Show Problems`. The list is kept per project in dbt S2's cache folder and survives a restart;
-it keeps the command and the selection only, never `--vars`, a target or another argument. When
+it keeps the command, the selection and a full refresh only, never `--vars`, a target or another argument. When
 the list or the kept outcomes cannot be written, the run's message and problems are shown all the
 same and the log names the file.
 

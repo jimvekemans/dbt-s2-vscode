@@ -8,6 +8,7 @@ use chrono::{DateTime, FixedOffset};
 
 use crate::*;
 
+mod refresh;
 mod task;
 
 fn running() -> PathBuf {
@@ -500,6 +501,7 @@ fn show_runs_rows_are_the_golden() {
         command,
         model: Some(model.to_string()),
         selection: None,
+        refresh: Refresh::Normal,
         command_line: String::new(),
         summary: write_run_summary(run),
         ended: run.ended,
@@ -544,6 +546,7 @@ fn the_list_keeps_the_last_twenty_runs_and_survives_a_rewrite() {
         command: DbtCommand::BuildProject,
         model: None,
         selection: None,
+        refresh: Refresh::Normal,
         command_line: "dbt build".to_string(),
         summary: "built".to_string(),
         ended: time(&format!("2026-12-06T14:{minute:02}:00+01:00")),
