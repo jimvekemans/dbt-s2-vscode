@@ -968,6 +968,33 @@ fn status_goes_from_indexing_to_ready_with_counts_and_placeholders() {
     client.shutdown();
 }
 
+/// The edges say how a column is transformed, and where that is written, so the panel
+/// can open it there: every edge between columns has a place in a model's file, an edge
+/// between models none.
+fn assert_edges_are_labelled_and_placed(graph: &serde_json::Value) {
+    let labels: Vec<&str> = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        labels.contains(&"copied") && labels.contains(&"join key"),
+        "{labels:?}"
+    );
+    for edge in graph["edges"].as_array().unwrap() {
+        let at = &edge["at"];
+        match edge["kind"].as_str().unwrap() {
+            "model" => assert!(at.is_null(), "{edge}"),
+            _ => {
+                let uri = at["uri"].as_str().unwrap_or_default();
+                assert!(uri.ends_with(".sql"), "{edge}");
+                assert!(at["range"]["start"]["line"].is_u64(), "{edge}");
+            }
+        }
+    }
+}
+
 fn custom_requests_answer_from_the_snapshot() {
     let mut client = Client::started_and_ready("custom", &[]);
     let dim = "models/marts/dim_customer.sql";
@@ -1022,16 +1049,7 @@ fn custom_requests_answer_from_the_snapshot() {
             .iter()
             .any(|node| node["display"] == "customer_profile")
     );
-    let labels: Vec<&str> = graph["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|edge| edge["label"].as_str().unwrap())
-        .collect();
-    assert!(
-        labels.contains(&"copied") && labels.contains(&"join key"),
-        "{labels:?}"
-    );
+    assert_edges_are_labelled_and_placed(&graph);
 
     let narrowed = client.request(
         "dbtS2/neighbourhood",

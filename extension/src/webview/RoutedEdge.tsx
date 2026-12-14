@@ -1,10 +1,34 @@
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, type Edge, type EdgeProps } from "@xyflow/react";
+import type { TextRange } from "../generated/TextRange";
 import type { LaidEdge, Point } from "./layout";
 
 export interface RoutedData extends Record<string, unknown> {
   laid: LaidEdge;
   highlight: boolean;
   dim: boolean;
+  /** Opens the model where the label's transformation is written. */
+  onOpenAt(uri: string, range: TextRange): void;
+}
+
+/** `orders.sql:12`: the file and the line, from 1. */
+export function placeText(uri: string, line: number): string {
+  const name = uri.replace(/[?#][\s\S]*$/, "").split("/").pop() ?? "";
+  let shown = name;
+  try {
+    shown = decodeURIComponent(name);
+  } catch {
+    // Shown as it is.
+  }
+  return `${shown}:${line + 1}`;
+}
+
+/** What the tooltip of a label says: what the transformation is, and where a click goes. */
+export function labelTitle(laid: Pick<LaidEdge, "edge">, text: string): string {
+  const at = laid.edge.at;
+  const column = laid.edge.to.column ?? laid.edge.from.column ?? "";
+  if (!at) return text;
+  const where = placeText(at.uri, at.range.start.line);
+  return laid.edge.kind === "rows" ? `${laid.edge.from.column} ${text}: open ${where}` : `${column} ${text}: open ${where}`;
 }
 
 export type RoutedEdgeType = Edge<RoutedData, "routed">;
@@ -55,16 +79,25 @@ export function RoutedEdge(props: EdgeProps<RoutedEdgeType>) {
       <BaseEdge path={path} markerEnd={markerEnd} className={classes} />
       {laid.label && (
         <EdgeLabelRenderer>
-          <div
-            className={`edge-label${laid.rowUse ? " edge-label-rows" : ""}${highlight ? " edge-label-on" : ""}${dim ? " edge-label-dim" : ""}`}
-            style={{
-              transform: `translate(${laid.label.x}px, ${laid.label.y}px)`,
-              width: laid.label.width,
-              height: laid.label.height,
-            }}
-          >
-            {laid.label.text}
-          </div>
+          {(() => {
+            const label = laid.label;
+            const classes = `edge-label${laid.rowUse ? " edge-label-rows" : ""}${highlight ? " edge-label-on" : ""}${dim ? " edge-label-dim" : ""}`;
+            const style = { transform: `translate(${label.x}px, ${label.y}px)`, width: label.width, height: label.height };
+            const at = laid.edge.at;
+            if (!at) {
+              return (
+                <div className={classes} style={style}>
+                  {label.text}
+                </div>
+              );
+            }
+            const title = labelTitle(laid, label.text);
+            return (
+              <button type="button" className={`${classes} edge-label-link nodrag nopan`} style={style} title={title} aria-label={title} onClick={() => data.onOpenAt(at.uri, at.range)}>
+                {label.text}
+              </button>
+            );
+          })()}
         </EdgeLabelRenderer>
       )}
     </>

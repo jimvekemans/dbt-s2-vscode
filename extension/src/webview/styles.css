@@ -18,6 +18,13 @@ body {
   --hover: var(--vscode-list-hoverBackground);
   --mono: var(--vscode-editor-font-family, ui-monospace, monospace);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  /* The cards: a faint sheen over the editor's background, a hairline edge and a soft shadow. No blur behind
+     them: backdrop-filter would repaint every card on each pan and zoom. */
+  --radius: 10px;
+  --glass-edge: color-mix(in srgb, var(--fg) 13%, transparent);
+  --glass-top: color-mix(in srgb, var(--fg) 5%, var(--card));
+  --glass-shine: color-mix(in srgb, #fff 7%, transparent);
+  --soft-shadow: 0 1px 2px color-mix(in srgb, var(--shadow) 70%, transparent), 0 8px 24px -10px var(--shadow);
 }
 
 * {
@@ -321,25 +328,45 @@ button {
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--card);
-  border: 1px solid var(--card-border);
-  border-radius: 6px;
-  box-shadow: 0 1px 2px var(--shadow), 0 2px 8px -2px var(--shadow);
+  background: linear-gradient(180deg, var(--glass-top), var(--card) 56px);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+  box-shadow: inset 0 1px 0 var(--glass-shine), var(--soft-shadow);
   overflow: hidden;
-  transition: opacity 120ms var(--ease-out);
+  transition: opacity 120ms var(--ease-out), box-shadow 160ms var(--ease-out), border-color 160ms var(--ease-out);
 }
 
+/* The layer: a tint across the head that fades out, and a short rounded bar at its left. */
 .card::before {
   content: "";
   position: absolute;
-  inset: 0 auto 0 0;
-  width: 4px;
-  background: var(--layer);
+  inset: 0 0 auto 0;
+  height: 56px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--layer) 16%, transparent), transparent 70%);
+  pointer-events: none;
 }
 
-.card-centre {
+.card::after {
+  content: "";
+  position: absolute;
+  top: 10px;
+  left: 0;
+  width: 3px;
+  height: 28px;
+  border-radius: 0 3px 3px 0;
+  background: var(--layer);
+  pointer-events: none;
+}
+
+.card:hover {
+  border-color: color-mix(in srgb, var(--fg) 22%, transparent);
+  box-shadow: inset 0 1px 0 var(--glass-shine), 0 1px 2px var(--shadow), 0 12px 28px -12px var(--shadow);
+}
+
+.card-centre,
+.card-centre:hover {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), 0 2px 12px -2px var(--shadow);
+  box-shadow: inset 0 1px 0 var(--glass-shine), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), var(--soft-shadow);
 }
 
 .card-selected {
@@ -427,10 +454,11 @@ button {
 }
 
 .cols {
+  position: relative;
   list-style: none;
   margin: 0;
   padding: 0;
-  border-top: 1px solid var(--vscode-editorWidget-border, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
 }
 
 .col {
@@ -440,6 +468,7 @@ button {
 }
 
 .col-button {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -451,17 +480,39 @@ button {
   text-align: left;
 }
 
-.col-button:hover {
+/* The highlight of a row, rounded and inset, behind its text: the row keeps its height, which the layout routes to. */
+.col-button::before {
+  content: "";
+  position: absolute;
+  inset: 2px 5px;
+  border-radius: 6px;
+  background: transparent;
+  transition: background-color 100ms var(--ease-out);
+}
+
+.col-button > * {
+  position: relative;
+}
+
+.col-button:hover::before {
   background: var(--hover);
 }
 
 .col-button:focus-visible {
-  outline-offset: -1px;
+  outline: none;
+}
+
+.col-button:focus-visible::before {
+  box-shadow: inset 0 0 0 1px var(--focus);
 }
 
 .col-picked .col-button {
-  background: var(--picked);
   font-weight: 600;
+}
+
+.col-picked .col-button::before {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .col-name {
@@ -545,7 +596,7 @@ button {
   height: 30px;
   padding: 0 10px 0 12px;
   border: 0;
-  border-top: 1px solid var(--vscode-editorWidget-border, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
   background: transparent;
   color: var(--muted);
   font-size: 12px;
@@ -573,9 +624,11 @@ button {
 
 /* Edges */
 .react-flow__edge-path.edge {
-  stroke: var(--edge);
+  stroke: color-mix(in srgb, var(--edge) 80%, transparent);
   stroke-width: 1.25;
-  transition: opacity 120ms var(--ease-out);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 120ms var(--ease-out), stroke 120ms var(--ease-out);
 }
 
 .react-flow__edge-path.edge-rows {
@@ -586,6 +639,7 @@ button {
 .react-flow__edge-path.edge-on {
   stroke: var(--edge-on);
   stroke-width: 2;
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--edge-on) 45%, transparent));
 }
 
 .react-flow__edge-path.edge-dim {
@@ -596,16 +650,33 @@ button {
   position: absolute;
   display: grid;
   place-items: center;
+  margin: 0;
   padding: 0 6px;
-  border-radius: 9px;
-  background: var(--bg);
-  border: 1px solid var(--vscode-editorWidget-border, var(--card-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  border: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-shine), 0 1px 3px -1px var(--shadow);
   color: var(--muted);
+  font: inherit;
   font-size: 11px;
   line-height: 16px;
   white-space: nowrap;
   pointer-events: none;
-  transition: opacity 120ms var(--ease-out);
+  transition: opacity 120ms var(--ease-out), color 100ms var(--ease-out), border-color 100ms var(--ease-out), background-color 100ms var(--ease-out);
+}
+
+/* A label that knows where its transformation is written: a click opens the model there. */
+.edge-label-link {
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.edge-label-link:hover,
+.edge-label-link:focus-visible {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--card));
+  outline: none;
 }
 
 .edge-label-rows {
@@ -633,10 +704,15 @@ button {
 }
 
 .react-flow__controls {
-  box-shadow: 0 1px 4px var(--shadow);
-  border: 1px solid var(--card-border);
-  border-radius: 4px;
+  box-shadow: inset 0 1px 0 var(--glass-shine), var(--soft-shadow);
+  border: 1px solid var(--glass-edge);
+  border-radius: 8px;
   overflow: hidden;
+}
+
+/* The dots behind the graph: faint, and drawn once as a pattern that pans with it. */
+.react-flow__background {
+  --xy-background-pattern-dots-color-default: color-mix(in srgb, var(--fg) 13%, transparent);
 }
 
 .react-flow__controls-button {
@@ -837,4 +913,26 @@ button {
     width: 100%;
     opacity: 0.6;
   }
+}
+
+/* High contrast: the sheen and the soft edges give way to the theme's own borders. */
+body.vscode-high-contrast .card,
+body.vscode-high-contrast .edge-label,
+body.vscode-high-contrast .react-flow__controls {
+  background: var(--card);
+  border-color: var(--vscode-contrastBorder);
+  box-shadow: none;
+}
+
+body.vscode-high-contrast .card::before {
+  display: none;
+}
+
+body.vscode-high-contrast .edge-label-link:hover,
+body.vscode-high-contrast .edge-label-link:focus-visible {
+  border-color: var(--vscode-contrastActiveBorder, var(--focus));
+}
+
+body.vscode-high-contrast .card-centre {
+  border-color: var(--vscode-contrastActiveBorder, var(--accent));
 }

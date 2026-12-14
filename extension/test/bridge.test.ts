@@ -81,3 +81,22 @@ test("every notice says what to do next, in plain words", () => {
   assert.equal(noticeFor({ cause: "noLineage", noLineage: noLineage("projectNotRead") }).actions[0].id, "reindex");
 });
 
+
+test("open may carry the range of a transformation; a range that is no range is refused", () => {
+  const uri = "file:///p/models/a.sql";
+  const range = { start: { line: 4, character: 2 }, end: { line: 4, character: 30 } };
+  assert.deepEqual(parseWebviewMessage({ type: "open", uri, range }), { type: "open", uri, range });
+  assert.deepEqual(parseWebviewMessage({ type: "open", uri, range: { ...range, extra: 1 } }), { type: "open", uri, range }, "only the two positions are kept");
+  for (const bad of [
+    null,
+    "4:2",
+    { start: { line: 4, character: 2 } },
+    { start: { line: -1, character: 0 }, end: { line: 0, character: 0 } },
+    { start: { line: 1.5, character: 0 }, end: { line: 2, character: 0 } },
+    { start: { line: 5, character: 0 }, end: { line: 4, character: 0 } },
+    { start: { line: 4, character: 9 }, end: { line: 4, character: 3 } },
+  ]) {
+    assert.equal(parseWebviewMessage({ type: "open", uri, range: bad }), undefined, JSON.stringify(bad));
+  }
+  assert.equal(parseWebviewMessage({ type: "open", uri: `file:///${"x".repeat(5000)}`, range }), undefined);
+});

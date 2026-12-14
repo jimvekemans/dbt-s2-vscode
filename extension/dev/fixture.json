@@ -182,7 +182,8 @@
      "node": "model.shop.orders_enriched",
      "column": null
     },
-    "label": ""
+    "label": "",
+    "at": null
    },
    {
     "kind": "model",
@@ -194,7 +195,8 @@
      "node": "model.shop.orders_enriched",
      "column": null
     },
-    "label": ""
+    "label": "",
+    "at": null
    },
    {
     "kind": "model",
@@ -206,7 +208,8 @@
      "node": "model.shop.orders_enriched",
      "column": null
     },
-    "label": ""
+    "label": "",
+    "at": null
    },
    {
     "kind": "model",
@@ -218,7 +221,8 @@
      "node": "model.shop.orders_enriched",
      "column": null
     },
-    "label": ""
+    "label": "",
+    "at": null
    },
    {
     "kind": "model",
@@ -230,7 +234,8 @@
      "node": "model.shop.fct_orders",
      "column": null
     },
-    "label": ""
+    "label": "",
+    "at": null
    },
    {
     "kind": "model",
@@ -242,7 +247,8 @@
      "node": "model.shop.dim_customers",
      "column": null
     },
-    "label": ""
+    "label": "",
+    "at": null
    },
    {
     "kind": "model",
@@ -254,7 +260,8 @@
      "node": "model.shop.rpt_daily_revenue",
      "column": null
     },
-    "label": ""
+    "label": "",
+    "at": null
    },
    {
     "kind": "column",
@@ -266,7 +273,20 @@
      "node": "model.shop.orders_enriched",
      "column": "order_id"
     },
-    "label": "copied"
+    "label": "copied",
+    "at": {
+     "uri": "file:///work/shop/models/intermediate/orders_enriched.sql",
+     "range": {
+      "start": {
+       "line": 11,
+       "character": 4
+      },
+      "end": {
+       "line": 11,
+       "character": 30
+      }
+     }
+    }
    },
    {
     "kind": "column",
@@ -278,7 +298,20 @@
      "node": "model.shop.orders_enriched",
      "column": "amount_total"
     },
-    "label": "aggregated"
+    "label": "aggregated",
+    "at": {
+     "uri": "file:///work/shop/models/intermediate/orders_enriched.sql",
+     "range": {
+      "start": {
+       "line": 12,
+       "character": 4
+      },
+      "end": {
+       "line": 12,
+       "character": 30
+      }
+     }
+    }
    },
    {
     "kind": "rows",
@@ -290,7 +323,20 @@
      "node": "model.shop.orders_enriched",
      "column": null
     },
-    "label": "join key"
+    "label": "join key",
+    "at": {
+     "uri": "file:///work/shop/models/intermediate/orders_enriched.sql",
+     "range": {
+      "start": {
+       "line": 4,
+       "character": 4
+      },
+      "end": {
+       "line": 4,
+       "character": 30
+      }
+     }
+    }
    },
    {
     "kind": "column",
@@ -302,7 +348,20 @@
      "node": "model.shop.fct_orders",
      "column": "revenue"
     },
-    "label": "renamed"
+    "label": "renamed",
+    "at": {
+     "uri": "file:///work/shop/models/marts/fct_orders.sql",
+     "range": {
+      "start": {
+       "line": 5,
+       "character": 4
+      },
+      "end": {
+       "line": 5,
+       "character": 30
+      }
+     }
+    }
    }
   ],
   "stale": false
@@ -465,7 +524,8 @@
       "node": "model.shop.orders_enriched",
       "column": null
      },
-     "label": ""
+     "label": "",
+     "at": null
     },
     {
      "kind": "model",
@@ -477,7 +537,8 @@
       "node": "model.shop.orders_enriched",
       "column": null
      },
-     "label": ""
+     "label": "",
+     "at": null
     },
     {
      "kind": "model",
@@ -489,7 +550,8 @@
       "node": "model.shop.orders_enriched",
       "column": null
      },
-     "label": ""
+     "label": "",
+     "at": null
     },
     {
      "kind": "model",
@@ -501,7 +563,8 @@
       "node": "model.shop.fct_orders",
       "column": null
      },
-     "label": ""
+     "label": "",
+     "at": null
     },
     {
      "kind": "model",
@@ -513,7 +576,8 @@
       "node": "model.shop.dim_customers",
       "column": null
      },
-     "label": ""
+     "label": "",
+     "at": null
     },
     {
      "kind": "column",
@@ -525,7 +589,20 @@
       "node": "model.shop.orders_enriched",
       "column": "amount_total"
      },
-     "label": "aggregated"
+     "label": "aggregated",
+     "at": {
+      "uri": "file:///work/shop/models/intermediate/orders_enriched.sql",
+      "range": {
+       "start": {
+        "line": 9,
+        "character": 4
+       },
+       "end": {
+        "line": 9,
+        "character": 30
+       }
+      }
+     }
     },
     {
      "kind": "rows",
@@ -537,7 +614,20 @@
       "node": "model.shop.orders_enriched",
       "column": null
      },
-     "label": "join key"
+     "label": "join key",
+     "at": {
+      "uri": "file:///work/shop/models/intermediate/orders_enriched.sql",
+      "range": {
+       "start": {
+        "line": 10,
+        "character": 4
+       },
+       "end": {
+        "line": 10,
+        "character": 30
+       }
+      }
+     }
     },
     {
      "kind": "rows",
@@ -549,7 +639,20 @@
       "node": "model.shop.orders_enriched",
       "column": null
      },
-     "label": "join key"
+     "label": "join key",
+     "at": {
+      "uri": "file:///work/shop/models/intermediate/orders_enriched.sql",
+      "range": {
+       "start": {
+        "line": 11,
+        "character": 4
+       },
+       "end": {
+        "line": 11,
+        "character": 30
+       }
+      }
+     }
     },
     {
      "kind": "rows",
@@ -561,7 +664,20 @@
       "node": "model.shop.orders_enriched",
       "column": null
      },
-     "label": "filter"
+     "label": "filter",
+     "at": {
+      "uri": "file:///work/shop/models/intermediate/orders_enriched.sql",
+      "range": {
+       "start": {
+        "line": 12,
+        "character": 4
+       },
+       "end": {
+        "line": 12,
+        "character": 30
+       }
+      }
+     }
     },
     {
      "kind": "column",
@@ -573,7 +689,20 @@
       "node": "model.shop.fct_orders",
       "column": "revenue"
      },
-     "label": "renamed"
+     "label": "renamed",
+     "at": {
+      "uri": "file:///work/shop/models/marts/fct_orders.sql",
+      "range": {
+       "start": {
+        "line": 4,
+        "character": 4
+       },
+       "end": {
+        "line": 4,
+        "character": 30
+       }
+      }
+     }
     },
     {
      "kind": "column",
@@ -585,7 +714,20 @@
       "node": "model.shop.fct_orders",
       "column": "net_revenue"
      },
-     "label": "computed"
+     "label": "computed",
+     "at": {
+      "uri": "file:///work/shop/models/marts/fct_orders.sql",
+      "range": {
+       "start": {
+        "line": 5,
+        "character": 4
+       },
+       "end": {
+        "line": 5,
+        "character": 30
+       }
+      }
+     }
     },
     {
      "kind": "column",
@@ -597,7 +739,20 @@
       "node": "model.shop.dim_customers",
       "column": "lifetime_value"
      },
-     "label": "aggregated"
+     "label": "aggregated",
+     "at": {
+      "uri": "file:///work/shop/models/marts/dim_customers.sql",
+      "range": {
+       "start": {
+        "line": 6,
+        "character": 4
+       },
+       "end": {
+        "line": 6,
+        "character": 30
+       }
+      }
+     }
     },
     {
      "kind": "column",
@@ -609,7 +764,20 @@
       "node": "model.shop.dim_customers",
       "column": "value_band"
      },
-     "label": "computed"
+     "label": "computed",
+     "at": {
+      "uri": "file:///work/shop/models/marts/dim_customers.sql",
+      "range": {
+       "start": {
+        "line": 7,
+        "character": 4
+       },
+       "end": {
+        "line": 7,
+        "character": 30
+       }
+      }
+     }
     }
    ]
   }

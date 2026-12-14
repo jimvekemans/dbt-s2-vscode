@@ -1,5 +1,6 @@
 // Messages between the extension host and the Lineage webview, and the panel's notices.
 // Shared by both bundles: no `vscode` import here.
+import type { TextRange } from "./generated/TextRange";
 
 import type { GraphPayload } from "./generated/GraphPayload";
 import { NO_LINEAGE_ERROR } from "./generated/methods";
@@ -38,10 +39,28 @@ export type HostMessage = { type: "state"; state: PanelState };
 export type WebviewMessage =
   | { type: "ready" }
   | { type: "request"; request: GraphRequest }
-  | { type: "open"; uri: string }
+  /** `range`: the place to select, such as where a column's transformation is written. */
+  | { type: "open"; uri: string; range?: TextRange }
   | { type: "action"; action: NoticeActionId };
 
 const ACTIONS: readonly NoticeActionId[] = ["installPackages", "showLog", "showProblems", "restart", "reindex", "serverSetting", "retry"];
+
+const isPosition = (value: unknown): value is TextRange["start"] =>
+  typeof value === "object" &&
+  value !== null &&
+  Number.isSafeInteger((value as { line?: unknown }).line) &&
+  Number.isSafeInteger((value as { character?: unknown }).character) &&
+  (value as { line: number }).line >= 0 &&
+  (value as { character: number }).character >= 0;
+
+/** A range of a file as the server gives it: two positions, the end not before the start. */
+function readRange(value: unknown): TextRange | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { start, end } = value as { start?: unknown; end?: unknown };
+  if (!isPosition(start) || !isPosition(end)) return undefined;
+  if (end.line < start.line || (end.line === start.line && end.character < start.character)) return undefined;
+  return { start: { line: start.line, character: start.character }, end: { line: end.line, character: end.character } };
+}
 
 function isHops(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 50;
@@ -54,8 +73,12 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
   switch (msg.type) {
     case "ready":
       return { type: "ready" };
-    case "open":
-      return typeof msg.uri === "string" && /^file:\/\//.test(msg.uri) ? { type: "open", uri: msg.uri } : undefined;
+    case "open": {
+      if (typeof msg.uri !== "string" || !/^file:\/\//.test(msg.uri) || msg.uri.length > 4096) return undefined;
+      if (msg.range === undefined) return { type: "open", uri: msg.uri };
+      const range = readRange(msg.range);
+      return range ? { type: "open", uri: msg.uri, range } : undefined;
+    }
     case "action":
       return ACTIONS.includes(msg.action as NoticeActionId) ? { type: "action", action: msg.action as NoticeActionId } : undefined;
     case "request": {

@@ -1366,6 +1366,10 @@ pub struct GraphEdge {
     pub to: GraphEndpoint,
     /// copied, renamed, computed, aggregated, window, filter, join key, ...
     pub label: String,
+    /// Where the label's transformation is written: the select item that computes
+    /// the downstream column, or the filter or join that uses the column. None for an
+    /// edge between models, and where no place is known.
+    pub at: Option<FileLocation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

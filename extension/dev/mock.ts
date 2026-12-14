@@ -31,10 +31,15 @@ function columnGraph(node: string, column: string): GraphPayload {
       { ...down, columns: [{ name: column, dataType: own?.dataType ?? null, coverage: "traced", note: null, primaryKey: false }] },
     ],
     edges: [
-      { kind: "column", from: { node: up.id, column }, to: { node: centre.id, column }, label: "copied" },
-      { kind: "column", from: { node: centre.id, column }, to: { node: down.id, column }, label: "copied" },
+      { kind: "column", from: { node: up.id, column }, to: { node: centre.id, column }, label: "copied", at: placeIn(centre.uri, 6) },
+      { kind: "column", from: { node: centre.id, column }, to: { node: down.id, column }, label: "copied", at: placeIn(down.uri, 11) },
     ],
   };
+}
+
+/** A select item on `line` (from 0) of a model, as the server places a transformation. */
+function placeIn(uri: string | null, line: number) {
+  return uri ? { uri, range: { start: { line, character: 4 }, end: { line, character: 24 } } } : null;
 }
 
 function modelGraph(node: string): GraphPayload {
@@ -50,8 +55,8 @@ function modelGraph(node: string): GraphPayload {
     ],
     edges: [
       centre.distance < 0
-        ? { kind: "model", from: { node, column: null }, to: { node: data.model.centre, column: null }, label: "" }
-        : { kind: "model", from: { node: data.model.centre, column: null }, to: { node, column: null }, label: "" },
+        ? { kind: "model", from: { node, column: null }, to: { node: data.model.centre, column: null }, label: "", at: null }
+        : { kind: "model", from: { node: data.model.centre, column: null }, to: { node, column: null }, label: "", at: null },
     ],
   };
 }

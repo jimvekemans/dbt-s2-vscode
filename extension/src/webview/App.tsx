@@ -2,6 +2,7 @@ import { ReactFlowProvider } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { GraphRequest, Notice, NoticeActionId, PanelState } from "../bridge";
 import type { GraphPayload } from "../generated/GraphPayload";
+import type { TextRange } from "../generated/TextRange";
 import { layerColours, type LayerColours } from "./colours";
 import { Graph } from "./Graph";
 import { KeyMark } from "./NodeCard";
@@ -59,7 +60,7 @@ export function App() {
   );
   const recentre = useCallback((node: string) => current && request({ ...current, node, column: null }), [current, request]);
   const clearColumn = useCallback(() => current && request({ ...current, column: null }), [current, request]);
-  const open = useCallback((uri: string) => vscode.postMessage({ type: "open", uri }), []);
+  const open = useCallback((uri: string, range?: TextRange) => vscode.postMessage(range ? { type: "open", uri, range } : { type: "open", uri }), []);
   const act = useCallback((action: NoticeActionId) => vscode.postMessage({ type: "action", action }), []);
 
   useEffect(() => {

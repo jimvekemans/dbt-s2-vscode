@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use s2_graph::{
     ColumnCoverage, ColumnEdge, ColumnId, Depth, NeighbourNode, NodeColumn, NodeStatus,
-    Reach,
+    Reach, RowEdge,
 };
 use s2_lineage::UsageRole;
 use s2_project::{NodeId, NodeKind, ProjectNode, RenderVariant};
@@ -209,28 +209,12 @@ pub fn prepare_neighbourhood(
         .collect();
     involved.extend(row_edges.iter().map(|edge| edge.column.clone()));
 
-    let mut edges: Vec<GraphEdge> = neighbourhood
-        .node_edges
-        .iter()
-        .map(|(from, to)| GraphEdge {
-            kind: GraphEdgeKind::Model,
-            from: endpoint(from, None),
-            to: endpoint(to, None),
-            label: String::new(),
-        })
-        .collect();
-    edges.extend(column_edges.iter().map(|edge| GraphEdge {
-        kind: GraphEdgeKind::Column,
-        from: endpoint(&edge.from.node, Some(&edge.from.column)),
-        to: endpoint(&edge.to.node, Some(&edge.to.column)),
-        label: edge_label(edge.transform, edge.role).to_string(),
-    }));
-    edges.extend(row_edges.iter().map(|edge| GraphEdge {
-        kind: GraphEdgeKind::Rows,
-        from: endpoint(&edge.column.node, Some(&edge.column.column)),
-        to: endpoint(&edge.node, None),
-        label: usage_label(edge.role).to_string(),
-    }));
+    let mut edges = prepare_graph_edges(
+        analysis,
+        &neighbourhood.node_edges,
+        &column_edges,
+        &row_edges,
+    );
     let mut seen = BTreeSet::new();
     edges.retain(|edge| seen.insert(format!("{edge:?}")));
 
@@ -249,6 +233,41 @@ pub fn prepare_neighbourhood(
         edges,
         stale: analysis.is_stale(),
     }
+}
+
+/// The edges of the graph: between models, between columns, and from a column to the
+/// rows of a node, each with the place its label's transformation is written.
+fn prepare_graph_edges(
+    analysis: &Analysis,
+    node_edges: &[(NodeId, NodeId)],
+    column_edges: &[&ColumnEdge],
+    row_edges: &[&RowEdge],
+) -> Vec<GraphEdge> {
+    let mut edges: Vec<GraphEdge> = node_edges
+        .iter()
+        .map(|(from, to)| GraphEdge {
+            kind: GraphEdgeKind::Model,
+            from: endpoint(from, None),
+            to: endpoint(to, None),
+            label: String::new(),
+            at: None,
+        })
+        .collect();
+    edges.extend(column_edges.iter().map(|edge| GraphEdge {
+        kind: GraphEdgeKind::Column,
+        from: endpoint(&edge.from.node, Some(&edge.from.column)),
+        to: endpoint(&edge.to.node, Some(&edge.to.column)),
+        label: edge_label(edge.transform, edge.role).to_string(),
+        at: analysis.column_location(&edge.to),
+    }));
+    edges.extend(row_edges.iter().map(|edge| GraphEdge {
+        kind: GraphEdgeKind::Rows,
+        from: endpoint(&edge.column.node, Some(&edge.column.column)),
+        to: endpoint(&edge.node, None),
+        label: usage_label(edge.role).to_string(),
+        at: find_row_use_in(analysis, &edge.node, &edge.column, edge.role),
+    }));
+    edges
 }
 
 fn endpoint(node: &NodeId, column: Option<&str>) -> GraphEndpoint {

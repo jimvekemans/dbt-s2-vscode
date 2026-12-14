@@ -1,6 +1,7 @@
-import { Controls, MarkerType, ReactFlow, useReactFlow, type EdgeTypes, type NodeTypes } from "@xyflow/react";
+import { Background, BackgroundVariant, Controls, MarkerType, ReactFlow, useReactFlow, type EdgeTypes, type NodeTypes } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GraphPayload } from "../generated/GraphPayload";
+import type { TextRange } from "../generated/TextRange";
 import type { LayerColours } from "./colours";
 import { estimate, layoutGraph, type Layout, type Measure } from "./layout";
 import { NodeCard, type CardNode } from "./NodeCard";
@@ -44,7 +45,7 @@ const edgeTypes: EdgeTypes = { routed: RoutedEdge };
 interface Props {
   graph: GraphPayload;
   colours: LayerColours;
-  onOpen(uri: string): void;
+  onOpen(uri: string, range?: TextRange): void;
   onRecentre(node: string): void;
   onPick(node: string, column: string): void;
   onLaidOut(): void;
@@ -225,10 +226,10 @@ export function Graph({ graph, colours, onOpen, onRecentre, onPick, onLaidOut, t
           height: 14,
           color: on ? "var(--edge-on)" : laid.rowUse ? "var(--edge-rows)" : "var(--edge)",
         },
-        data: { laid, highlight: on, dim: active !== null && !on },
+        data: { laid, highlight: on, dim: active !== null && !on, onOpenAt: onOpen },
       };
     });
-  }, [layout, connected, active]);
+  }, [layout, connected, active, onOpen]);
 
   return (
     <ReactFlow
@@ -253,6 +254,7 @@ export function Graph({ graph, colours, onOpen, onRecentre, onPick, onLaidOut, t
       onNodeMouseLeave={() => setHovered(null)}
       aria-label="Lineage graph"
     >
+      <Background variant={BackgroundVariant.Dots} gap={22} size={1} />
       <Controls showInteractive={false} position="top-right" fitViewOptions={{ padding: FIT_PADDING, maxZoom: 1 }} />
     </ReactFlow>
   );

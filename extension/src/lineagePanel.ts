@@ -211,7 +211,11 @@ export class LineagePanel implements vscode.WebviewViewProvider, vscode.Disposab
       }
       case "open": {
         this.openedFromPanel = message.uri;
-        void vscode.window.showTextDocument(vscode.Uri.parse(message.uri), { preview: true });
+        const r = message.range;
+        const selection = r ? new vscode.Range(r.start.line, r.start.character, r.end.line, r.end.character) : undefined;
+        void vscode.window.showTextDocument(vscode.Uri.parse(message.uri), { preview: true, selection }).then((editor) => {
+          if (selection) editor.revealRange(selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        });
         break;
       }
       case "action":

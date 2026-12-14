@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2
+
+- **The platform check no longer calls a glibc Linux musl.** VS Code's server runtime can leave the glibc version out of what Node reports, and 1.2.1 then said `this Linux has none (musl, as on Alpine)` in a dev container with glibc 2.39, and started no server. Musl is now found by its loader (`/lib/ld-musl-*.so.1`), and a glibc that is not named is taken as new enough.
+- **A transformation in the Lineage panel opens where it is written.** A click on a label of a line (copied, renamed, aggregated, filter, join key, ...) opens the model with the select item that computes the column, or the filter or join that uses it, selected. The tooltip names the column and the place (`lifetime_value aggregated: open dim_customers.sql:7`). The server sends the place with each edge of `dbtS2/neighbourhood`, as `at`.
+- **The Lineage panel looks newer and costs nothing more to draw.** Rounder cards with a faint sheen, a soft shadow and the layer's colour as a tint across the head; rows highlighted as rounded, inset bars; labels as pills that light up when they can be clicked; a ring around the model in the centre and a glow along the path that is picked; a faint grid of dots that pans with the graph. It is all CSS, with no blur behind the cards, so panning and zooming repaint as little as before; sizes are unchanged, so the layout is too.
+
 ## 1.2.1
 
 A better screen for adding sources, and VS Code on Windows and macOS finds dbt S2 on the Marketplace:
