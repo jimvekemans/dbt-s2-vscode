@@ -4,35 +4,23 @@ import test from "node:test";
 import type { MissingSource } from "../src/generated/MissingSource";
 import type { SourceFile } from "../src/generated/SourceFile";
 import {
-  CALLS_HEADING,
-  HAND_WRITTEN_HEADING,
   MOST_MODELS_AT_ONCE,
   MOST_NAME_CHARS,
-  NEW_FILE,
   NEW_FILE_FORMAT,
   NO_READER,
   SOURCE_NAME_FORMAT,
   TABLE_FORMAT,
   TABLE_TOO_LONG,
   closingText,
-  escapeIcons,
-  fileChoices,
   fileGroups,
-  filePlaceholder,
-  fileTitle,
   finalSource,
   findItem,
   isPlainName,
   knownFile,
   listText,
   modelsToConvert,
-  nameGroups,
-  newFileProblem,
-  noMissingSources,
   notSavedText,
   parseTable,
-  pickRows,
-  pickText,
   placeText,
   plainText,
   readNewFile,
@@ -40,12 +28,9 @@ import {
   readSourceName,
   readTypedTable,
   readersText,
-  sourceNameProblem,
-  sourceNamePrompt,
   sourcesToAdd,
   tableName,
   tableProblem,
-  tablesText,
   typedItem,
   useSourceButton,
 } from "../src/sourcesText";
@@ -84,7 +69,7 @@ const files: SourceFile[] = [
   { file: "models/marts/_sources.yml", sources: ["finance"] },
 ];
 
-// ---- The pick lines ------------------------------------------------------------------
+// ---- What the server lists -----------------------------------------------------------
 
 test("a table with one reader says who reads it and where", () => {
   assert.equal(readersText(call("orders")), "read by stg_orders.sql:12");
@@ -115,33 +100,9 @@ test("a place is the file's name and its line from 1; the name is decoded and sh
   assert.equal(placeText({ ...place("stg%20orders.sql", 4), uri: "file:///w/models/stg%20orders.sql?x=1#frag" }), "stg orders.sql:5");
   assert.equal(placeText({ ...place("x.sql"), uri: "file:///w/%E0%A4%A.sql" }), "%E0%A4%A.sql:12", "a bad escape is shown as it is");
   assert.equal(placeText({ ...place("x.sql"), range: { start: { line: -1, character: 0 }, end: { line: 0, character: 0 } } }), "x.sql", "no line to show");
-  assert.equal(placeText(place("$(trash).sql")), "\\$(trash).sql:12", "an icon in a file name is not drawn");
+  assert.equal(placeText(place("$(trash).sql")), "$(trash).sql:12", "the tab draws no icon syntax: the name is as it is");
   assert.equal(placeText(place("a\u202ee\nb`.sql")), "a e b'.sql:12", "no control character, no right-to-left mark, no backtick");
   assert.equal(placeText(place(`${"x".repeat(200)}.sql`)).length, 60 + ":12".length);
-});
-
-test("the lines come in two groups, the calls first whatever the order the server sent", () => {
-  const rows = pickRows([written("shop", "customers"), call("orders"), written("shop", "items", { knownColumns: 1 }), call("returns", { readBy: [], readers: 0 })]);
-  assert.deepEqual(
-    rows.map((row) => (row.kind === "heading" ? `# ${row.label}` : `${row.label} | ${row.description} | ${row.detail ?? ""}`)),
-    [
-      `# ${CALLS_HEADING}`,
-      "raw.orders | read by stg_orders.sql:12 | ",
-      `raw.returns | ${NO_READER} | `,
-      `# ${HAND_WRITTEN_HEADING}`,
-      "shop.customers | read by stg_orders.sql:12 | ",
-      "shop.items | read by stg_orders.sql:12 | with 1 column from the warehouse",
-    ],
-  );
-  assert.deepEqual(pickRows([]), []);
-  assert.deepEqual(pickRows([call("a")]).map((row) => row.kind), ["heading", "table"], "a group with no table has no heading");
-  const [, row] = pickRows([written("shop", "orders", { knownColumns: 12 })]);
-  assert.equal(row.kind === "table" ? row.detail : "", "with 12 columns from the warehouse");
-});
-
-test("a table's name is plain text in the line: no icon, no backtick, no control character", () => {
-  const [, row] = pickRows([call("$(sync~spin)\n`x`", { source: "ra\u0000w" })]);
-  assert.equal(row.kind === "table" ? row.label : "", "ra w.\\$(sync~spin) 'x'");
 });
 
 // ---- Plain text ----------------------------------------------------------------------
@@ -157,13 +118,6 @@ test("plain text is one line without backticks or characters that change how tex
   assert.equal(plainText(""), "");
 });
 
-test("a pick escapes an icon the text names, and nothing else", () => {
-  assert.equal(escapeIcons("$(check) done"), "\\$(check) done");
-  assert.equal(escapeIcons("$(sync~spin)"), "\\$(sync~spin)");
-  assert.equal(escapeIcons("cost $(5) and $( open"), "cost \\$(5) and $( open", "text that names no icon stays as it is");
-  assert.equal(pickText("$(x)\n"), "\\$(x)");
-});
-
 test("a list of names gives the first few and counts the rest", () => {
   assert.equal(listText(["a"], 3), "a");
   assert.equal(listText(["a", "b", "c"], 3), "a, b, c");
@@ -171,13 +125,6 @@ test("a list of names gives the first few and counts the rest", () => {
   assert.equal(listText(["a", "b", "c", "d", "e", "f"], 1), "a and 5 more");
   assert.equal(listText([], 3), "");
   assert.equal(listText(["a\nb", "`c`"], 3), "a b, 'c'");
-  assert.equal(tablesText([call("orders"), written("shop", "items"), written("shop", "x")]), "raw.orders and 2 more");
-  assert.equal(tablesText([call("orders")]), "raw.orders");
-});
-
-test("nothing missing is said in one line, with the project's name as plain text", () => {
-  assert.equal(noMissingSources("shop"), "No source is missing in shop.");
-  assert.equal(noMissingSources("sh\nop`"), "No source is missing in sh op'.");
 });
 
 // ---- Names: a typed table ------------------------------------------------------------
@@ -261,10 +208,8 @@ test("the plain name allows letters, digits and _ $ - and at most 128 characters
 
 test("the name of a source is one plain name; the spaces around it go", () => {
   assert.equal(readSourceName("  shop "), "shop");
-  assert.equal(sourceNameProblem("shop"), undefined);
   for (const text of ["", "   ", "my source", "a.b", "a'b", "a`b", "a\nb", "-a", "$(x)", "a;b", "x".repeat(MOST_NAME_CHARS + 1)]) {
     assert.equal(readSourceName(text), undefined, JSON.stringify(text));
-    assert.equal(sourceNameProblem(text), SOURCE_NAME_FORMAT, JSON.stringify(text));
   }
   assert.equal(readSourceName("x".repeat(MOST_NAME_CHARS)), "x".repeat(MOST_NAME_CHARS));
   assert.equal(SOURCE_NAME_FORMAT, "A source name is one word of letters, digits, _, $ and -, at most 128 characters.");
@@ -273,9 +218,9 @@ test("the name of a source is one plain name; the spaces around it go", () => {
 test("a new sources file is a path inside the project that ends in .yml or .yaml", () => {
   for (const file of ["models/sources.yml", "models/staging/_sources.yaml", "my models/Sources.YML", "sources.yml", "a-b/c_d/e.f.yml"]) {
     assert.equal(readNewFile(file), file, file);
-    assert.equal(newFileProblem(file), undefined, file);
   }
   assert.equal(readNewFile("  models/sources.yml \n"), "models/sources.yml", "the spaces around it go, as for a typed table");
+  assert.equal(NEW_FILE_FORMAT, "Write a path from the project's folder that ends in .yml or .yaml, with no .. in it, like models/sources.yml.");
   const refused = [
     "",
     " ",
@@ -305,7 +250,6 @@ test("a new sources file is a path inside the project that ends in .yml or .yaml
   ];
   for (const file of refused) {
     assert.equal(readNewFile(file), undefined, JSON.stringify(file));
-    assert.equal(newFileProblem(file), NEW_FILE_FORMAT, JSON.stringify(file));
   }
 });
 
@@ -329,23 +273,7 @@ test("a table the person names is found in the list without regard to case, and 
   });
 });
 
-// ---- The questions: names, then files ------------------------------------------------
-
-test("the source of a table written by hand is asked once for the tables that share a name", () => {
-  const chosen = [call("orders"), written("raw", "a"), written("raw", "b"), written("shop", "c"), written("raw", "d")];
-  const groups = nameGroups(chosen);
-  assert.deepEqual(
-    groups.map((group) => [group.suggested, group.items.map((item) => item.table)]),
-    [
-      ["raw", ["a", "b", "d"]],
-      ["shop", ["c"]],
-    ],
-    "no question for a call: it names its source itself",
-  );
-  assert.equal(sourceNamePrompt(groups[0]), "The source for raw.a and 2 more");
-  assert.equal(sourceNamePrompt(groups[1]), "The source for shop.c");
-  assert.deepEqual(nameGroups([call("orders")]), []);
-});
+// ---- The names and files of a declaration -----------------------------------------
 
 test("a table goes under the name the person gave its group, and a call under the name it is written with", () => {
   const names = new Map([["raw", "warehouse"]]);
@@ -382,31 +310,6 @@ test("a source has no question about its file when the tables agree on one, or o
   assert.equal(knownFile(group([suggest(null)], "nowhere"), files), undefined);
   assert.equal(knownFile(group([suggest(null)]), [...files, { file: "models/other.yml", sources: ["raw"] }]), undefined, "two files declare it: asked");
   assert.equal(knownFile(group([suggest(null)]), []), undefined);
-});
-
-test("the files to pick from put the suggested one first and *New file…* last", () => {
-  const group = { source: "finance", items: [written("finance", "t", { suggestedFile: "models/marts/_sources.yml" })] };
-  const choices = fileChoices(group, files);
-  assert.deepEqual(
-    choices.map((choice) => [choice.kind, choice.label, choice.description]),
-    [
-      ["file", "models/marts/_sources.yml", "declares finance"],
-      ["file", "models/staging/_sources.yml", "declares raw, shop"],
-      ["new", NEW_FILE, "a new YAML file in the project"],
-    ],
-  );
-  assert.equal(NEW_FILE, "New file…");
-  assert.deepEqual(fileChoices(group, []).map((choice) => choice.kind), ["new"]);
-  const long = fileChoices(group, [{ file: "a\n$(x).yml", sources: ["a", "b", "c", "d", "e"] }])[0];
-  assert.equal(long.label, "a \\$(x).yml", "a file's name is plain text");
-  assert.equal(long.description, "declares a, b, c and 2 more");
-  assert.equal(fileChoices(group, [{ file: "x.yml", sources: [] }])[0].description, "");
-});
-
-test("the file question names the source and the tables, as plain text", () => {
-  const group = { source: "sh\nop", items: [written("raw", "a"), written("raw", "b")] };
-  assert.equal(fileTitle(group), "dbt S2: which file declares the source sh op?");
-  assert.equal(filePlaceholder(group), "For raw.a and 1 more");
 });
 
 test("the items to plan are made from the answers: a call has no database, and a source has one file", () => {

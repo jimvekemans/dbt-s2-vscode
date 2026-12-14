@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1
+
+A better screen for adding sources, and VS Code on Windows and macOS finds dbt S2 on the Marketplace:
+
+- **The Sources tab.** *Add Missing Sources* opens a tab in the panel, beside Documentation and Modified, in their style, instead of three quick picks and VS Code's Refactor Preview, which showed a declaration as one long line of `- name: …⏎`. It lists the tables the project reads and no file declares, a group for each source, each table with a tick, who reads it (a link) and the columns dbt S2 knows from the warehouse. The head of a group holds the source's name, typed in place for tables written by hand, and the file that declares it (*New file…* with its path). Beside the tables, *Will be written* shows the YAML of each file as it will be, the added lines marked with two lines around them, and follows every tick, name and file. **Declare 12 tables** (or **Ctrl+Enter**) writes and saves the files, and the sentence after it stays above the list. A filter and *Ticked only* from 13 tables on; *Add a table* takes a `database.table`.
+- *Add Source…*, the light bulb's *Add raw.orders as a source…* and *Add as Sources…* after *Convert to dbt Model* open the same tab, with their tables ticked. *Use source() in 3 models* is a button of the tab's sentence now, no longer of a notification.
+- A source that no file declares and no table points to goes to a new file by default, no longer into another source's file; a project with one sources file uses that one.
+- **The Marketplace package names no platform.** VS Code checks for updates with the platform of its window, so a window on Windows or macOS connected to WSL, SSH or a dev container found no `linux-x64` version: it offered no update and said *This extension is no longer available on the Extension Marketplace*. The package holds no binary, so it is now published for every platform; the server is still downloaded for Linux on x86-64.
+- **A machine dbt S2 cannot run on says so.** In a window of its own on Windows, macOS, Linux on ARM, or a Linux with musl (Alpine) or a glibc older than 2.34, dbt S2 downloads nothing, the status bar reads `dbt S2 · needs Linux x86-64`, the status bar menu offers no download, and a warning once a window says to open the folder in WSL, a dev container or over SSH. `dbtS2.server.path`, a bundled server and `dbt-s2` on `PATH` still come first.
+
 ## 1.2.0
 
 The editor title of a model, laid out as dbt Power User lays it out:

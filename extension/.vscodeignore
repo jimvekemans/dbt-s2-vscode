@@ -17,6 +17,8 @@
 !out/webview/modified.css
 !out/webview/docs.js
 !out/webview/docs.css
+!out/webview/sources.js
+!out/webview/sources.css
 !server/lib/dbt/libadbc_driver_singlestore.so
 !server/lib/dbt/LICENSES.txt
 !server/bin/dbt-s2

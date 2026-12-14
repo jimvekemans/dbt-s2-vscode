@@ -53,7 +53,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const results = new ResultsPanel(context.extensionUri, projects, live, trace, runTargets);
   // Each needs the other: the sources offer to convert the models that read them, and a conversion offers to declare its tables.
   const converts: Converts = new Converts(projects, (server, tables) => sources.declareTables(server, tables));
-  const sources: Sources = new Sources(projects, (server, uris) => converts.convertModels(server, uris));
+  const sources: Sources = new Sources(context.extensionUri, projects, (server, uris) => converts.convertModels(server, uris));
   context.subscriptions.push(
     binaries,
     changes,

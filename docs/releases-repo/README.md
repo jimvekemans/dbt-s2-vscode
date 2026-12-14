@@ -6,9 +6,9 @@ dbt S2 is a Visual Studio Code extension for dbt v2 projects on SingleStore.
 - It works offline. A language server written in Rust compiles the project and parses every model with a SingleStore SQL parser, so errors appear while you type.
 - Completion, cards under the mouse, and lints for what a build only tells you later, such as key settings SingleStore refuses.
 - *Refactor File* writes a model in your project's house style, every change proven before it is offered, with rules of your own written as SQL patterns, no code; a *Modified* tab lists what changed since a checkpoint and runs it.
-- A *Documentation* tab where the descriptions of a model and its columns are written, and commands that declare the sources a project reads and never declared, and write hand-written table names as `ref()` and `source()`.
+- A *Documentation* tab where the descriptions of a model and its columns are written, a *Sources* tab that declares the tables a project reads and never declared, showing the YAML it writes, and a command that writes hand-written table names as `ref()` and `source()`.
 - An opt-in, read-only live mode reads the warehouse's real columns, previews rows, and asks SingleStore whether it accepts a model's SQL.
-- Linux on x86-64 (glibc 2.34 or newer), also in dev containers, WSL and Remote-SSH.
+- Linux on x86-64 (glibc 2.34 or newer), also in dev containers, WSL and Remote-SSH from a desktop of any system.
 
 The source is at <https://github.com/jimvekemans/dbt-s2-vscode>, under the Apache License 2.0. This repository holds the release assets that the extension downloads.
 

@@ -69,7 +69,7 @@ test("every webview that esbuild builds is allowed into the package, script and 
 test("every file a panel loads from out/webview is built by esbuild", () => {
   const build = fs.readFileSync(dir("esbuild.mjs"), "utf8");
   const built = [...(/const webview = \{[\s\S]*?entryPoints: \{([^}]*)\}/.exec(build)?.[1] ?? "").matchAll(/(\w+):\s*"/g)].map((match) => match[1]);
-  for (const panel of ["modifiedPanel.ts", "docsPanel.ts", "planPanel.ts", "resultsPanel.ts", "lineagePanel.ts"]) {
+  for (const panel of ["modifiedPanel.ts", "docsPanel.ts", "planPanel.ts", "resultsPanel.ts", "lineagePanel.ts", "sources.ts"]) {
     const source = fs.readFileSync(dir(`src/${panel}`), "utf8");
     for (const file of source.matchAll(/"(\w+)\.(?:js|css)"/g)) assert.ok(built.includes(file[1]), `${panel} loads ${file[1]}, which esbuild.mjs does not build`);
   }

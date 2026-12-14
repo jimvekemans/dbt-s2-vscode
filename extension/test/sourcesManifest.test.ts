@@ -117,3 +117,11 @@ test("these commands call no language model: nothing here generates or suggests 
     assert.doesNotMatch(read(`src/${file}`), /vscode\.(lm|chat)\b|languageModel|\bcopilot\b|openai|anthropic/i, file);
   }
 });
+
+test("the Sources tab is a panel container with one webview view, offered by its own key, and the package carries its files", () => {
+  const { viewsContainers, views } = manifest.contributes;
+  assert.equal(viewsContainers.panel.find((entry: { id: string }) => entry.id === "dbtS2Sources")?.title, "Sources");
+  assert.deepEqual(views.dbtS2Sources, [{ type: "webview", id: "dbtS2.sources", name: "Sources", when: "dbtS2.sourcesView" }]);
+  const ignore = read(".vscodeignore").split("\n");
+  for (const file of ["!out/webview/sources.js", "!out/webview/sources.css"]) assert.ok(ignore.includes(file), file);
+});

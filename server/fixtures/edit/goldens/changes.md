@@ -663,7 +663,7 @@ for every column only when the model's contract is enforced.
 ## declare sources
 
 *Add Source* and *Add Missing Sources* write the tables a project reads into a YAML file of
-its folders of models, as one change the editor shows in its preview. Nothing is written
+its folders of models, as one change the Sources tab shows beside the tables. Nothing is written
 before the person says yes, and nothing is read from the warehouse to write it: the columns
 are the ones dbt S2 already holds from the last time it was live.
 

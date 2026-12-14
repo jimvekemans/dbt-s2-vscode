@@ -140,6 +140,7 @@ const VSCODE_KEYS = new Map([
 const NOT_COMMANDS = new Map([
   ["Save as CSV…", "src/webview/results/ResultsApp.tsx"],
   ["Open SQL", "src/webview/results/ResultsApp.tsx"],
+  ["Declare", "src/sourcesView.ts"],
   ["Show Call Hierarchy", ""],
   ["Describe customer_keys in customer_keys.yml", "../server/fixtures/edit/goldens/changes.md"],
   ["Add 1 column to customers_current.yml", "../server/fixtures/edit/goldens/changes.md"],

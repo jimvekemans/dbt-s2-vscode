@@ -818,6 +818,11 @@
           "id": "dbtS2Docs",
           "title": "Documentation",
           "icon": "media/activity.svg"
+        },
+        {
+          "id": "dbtS2Sources",
+          "title": "Sources",
+          "icon": "media/activity.svg"
         }
       ]
     },
@@ -864,6 +869,14 @@
           "id": "dbtS2.docs",
           "name": "Documentation",
           "when": "dbtS2.docsView"
+        }
+      ],
+      "dbtS2Sources": [
+        {
+          "type": "webview",
+          "id": "dbtS2.sources",
+          "name": "Sources",
+          "when": "dbtS2.sourcesView"
         }
       ]
     },

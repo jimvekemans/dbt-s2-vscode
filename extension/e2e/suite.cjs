@@ -5169,6 +5169,65 @@ async function docsTargetId() {
   return undefined;
 }
 
+/** Runs `fn(document)` (source text) in the Sources tab's webview; undefined when it is not open. */
+async function inSources(fn) {
+  for (const target of (await cdp.targets()).filter(cdp.isDbtS2View)) {
+    const answer = await cdp.evaluate(
+      (t) => t.id === target.id,
+      `(async () => {
+        const frame = document.getElementById('active-frame');
+        const doc = frame && frame.contentDocument;
+        if (!doc || !doc.querySelector('.sources')) return { found: false };
+        return { found: true, value: await (${fn})(doc) };
+      })()`,
+    );
+    if (answer?.found) return answer.value;
+  }
+  return undefined;
+}
+
+/** What the Sources tab shows, as text: the groups, their rows, what will be written and the lines above the list. */
+const sourcesState = () =>
+  inSources(`(d) => ({
+    title: d.querySelector('.model-name')?.textContent ?? '',
+    counter: d.querySelector('.counter')?.textContent ?? '',
+    live: d.querySelector('.live')?.textContent.trim() ?? '',
+    notice: d.querySelector('.empty-text')?.textContent ?? '',
+    none: d.querySelector('.none-missing')?.textContent.trim() ?? '',
+    banners: [...d.querySelectorAll('.scroll .banner')].map((b) => b.textContent.trim()),
+    buttons: [...d.querySelectorAll('button')].map((b) => b.textContent.trim()).filter(Boolean),
+    groups: [...d.querySelectorAll('.group')].map((g) => ({
+      source: g.querySelector('.source-name')?.textContent ?? g.querySelector('.inline-field')?.value ?? '',
+      kind: g.querySelector('.group-source .pill')?.textContent ?? '',
+      file: g.querySelector('select')?.selectedOptions[0]?.textContent ?? '',
+      rows: [...g.querySelectorAll('.row')].map((r) => ({ name: r.querySelector('.name')?.textContent ?? '', read: r.querySelector('.c-read')?.textContent ?? '', ticked: r.dataset.ticked === 'true' })),
+    })),
+    planTitle: d.querySelector('.written-title')?.textContent ?? '',
+    written: [...d.querySelectorAll('.code-row')].map((r) => (r.classList.contains('added') ? '+' : r.classList.contains('removed') ? '-' : ' ') + (r.querySelector('.text')?.textContent ?? '')),
+    focused: d.activeElement?.getAttribute('placeholder') ?? d.activeElement?.getAttribute('aria-label') ?? '',
+    bold: d.querySelectorAll('#root b, #root strong, #root em, #root i, #root img, #root script').length,
+  })`);
+
+const waitSources = (test, what, timeoutMs = 20000) =>
+  waitFor(async () => {
+    const state = await sourcesState();
+    return state && test(state) ? state : undefined;
+  }, timeoutMs, what);
+
+/** Clicks the first button of the Sources tab with this text. */
+const clickSourcesButton = (label) =>
+  inSources(`(d) => { const b = [...d.querySelectorAll('button')].find((e) => e.textContent.trim() === ${JSON.stringify(label)} && !e.disabled); if (!b) return false; b.click(); return true; }`);
+
+/** The Sources tab with the panel at full height, for a picture. */
+const sourcesShot = async (name) => {
+  await vscode.commands.executeCommand("workbench.action.toggleMaximizedPanel");
+  await sleep(900);
+  const taken = shot(name);
+  await vscode.commands.executeCommand("workbench.action.toggleMaximizedPanel");
+  await sleep(500);
+  return taken;
+};
+
 /** Title, rows (label, description, the heading above it, ticked) and input of the quick pick or input box that is open. */
 const quickInputShown = () =>
   cdp.workbench(`(() => {
@@ -5580,25 +5639,27 @@ async function authoringChecks() {
       20000,
       "the problem on the source call",
     );
-    void vscode.commands.executeCommand("dbtS2.addMissingSources");
-    const pick = await waitQuickInput("dbt S2: add missing sources to style_vault", "the pick of the missing sources", true);
-    check(pick.rows.length === 1, `rows ${JSON.stringify(pick.rows)}`);
-    const [row] = pick.rows;
-    check(row.label === "shop.payments" && row.description === "read by stg_payments.sql:2" && row.ticked === "true", `row ${JSON.stringify(row)}`);
-    check(row.heading === "source() calls that no file declares", `heading "${row.heading}"`);
-    const pickShot = shot("authoring 12 the missing sources");
-    await cdp.press("Enter", "Enter", 13);
+    await vscode.commands.executeCommand("dbtS2.addMissingSources");
     const title = changesGolden("declare sources", 0).replace("raw.invoices", "shop.payments");
-    const preview = await previewGroupedBy(title);
-    const previewShot = shot("authoring 12 the preview of the declaration");
-    check(!read(SOURCES).includes("payments"), "sources.yml was written before Apply");
-    await clearNotifications();
-    await vscode.commands.executeCommand("refactorPreview.apply");
+    const tab = await waitSources((s) => s.planTitle === title, "the Sources tab with the plan of shop.payments", 30000);
+    check(tab.title === "Missing sources" && tab.counter === "1 of 1 table ticked", `the tab reads "${tab.title}", "${tab.counter}"`);
+    check(tab.groups.length === 1, `groups ${JSON.stringify(tab.groups)}`);
+    const [group] = tab.groups;
+    check(group.source === "shop" && group.kind === "source() not declared" && group.file === "models/sources.yml", `group ${JSON.stringify(group)}`);
+    check(JSON.stringify(group.rows) === JSON.stringify([{ name: "payments", read: "stg_payments.sql:2", ticked: true }]), `rows ${JSON.stringify(group.rows)}`);
+    check(tab.written.includes("+      - name: payments"), `what will be written ${JSON.stringify(tab.written)}`);
+    check(tab.written.filter((line) => line.startsWith("+")).length === 1, "one line is added");
+    check(tab.buttons.includes("Declare 1 table"), `buttons ${JSON.stringify(tab.buttons)}`);
+    check(tab.bold === 0, "the tab draws a project's words as markup");
+    const tabShot = await sourcesShot("authoring 12 the missing sources");
+    check(!read(SOURCES).includes("payments"), "sources.yml was written before Declare");
+    check(!(await previewOpen()), "VS Code's Refactor Preview is open: the tab is the preview");
+    check(await clickSourcesButton("Declare 1 table"), "no Declare 1 table button");
+    const said = await waitSources((s) => s.live === "Declared shop.payments in models/sources.yml.", "the sentence after the declaration");
     await ready(7);
     check(read(SOURCES) === `${originalSources}      - name: payments\n`, `sources.yml reads\n${read(SOURCES)}`);
     check(!docOf(SOURCES)?.isDirty, "sources.yml is left with unsaved changes");
-    const said = await waitNotification((text) => text === "Declared shop.payments in models/sources.yml.", "the closing message");
-    return { status, problem: problem.message, previewHasTitle: preview.includes(title), said: said.text, pickShot, previewShot };
+    return { status, problem: problem.message, title: tab.planTitle, said: said.live, tabShot };
   });
 
   await step("authoring 13: a table written by hand: the warning, Wrap in source(), Add Missing Sources, and Use source() in 1 model", async () => {
@@ -5636,26 +5697,23 @@ async function authoringChecks() {
     check(queryBefore === "select r.refund_id, o.order_id, o.amount from raw_shop.refunds r join raw_shop.orders o on o.order_id = r.order_id", `compiled before: ${queryBefore}`);
     await vscode.window.showTextDocument(ed.document, vscode.ViewColumn.One);
 
-    void vscode.commands.executeCommand("dbtS2.addMissingSources");
-    const pick = await waitQuickInput("dbt S2: add missing sources to style_vault", "the pick of the missing sources", true);
-    check(pick.rows.length === 1, `rows ${JSON.stringify(pick.rows)}`);
-    const [row] = pick.rows;
-    check(row.label === "raw_shop.refunds" && row.description === "read by raw_reads.sql:2" && row.ticked === "true", `row ${JSON.stringify(row)}`);
-    check(row.heading === "Tables written by hand", `heading "${row.heading}"`);
-    await cdp.press("Enter", "Enter", 13);
-    const named = await waitQuickInput("dbt S2: name of the source", "the question for the source's name");
-    check(named.input === "shop", `the name is prefilled "${named.input}"`);
-    const nameShot = shot("authoring 13 the name of the source");
-    await cdp.press("Enter", "Enter", 13);
-    await previewGroupedBy(changesGolden("declare sources", 0).replace("raw.invoices", "shop.refunds"));
+    await vscode.commands.executeCommand("dbtS2.addMissingSources");
+    const title = changesGolden("declare sources", 0).replace("raw.invoices", "shop.refunds");
+    const tab = await waitSources((s) => s.planTitle === title, "the Sources tab with the plan of shop.refunds", 30000);
+    check(tab.groups.length === 1, `groups ${JSON.stringify(tab.groups)}`);
+    const [refunds] = tab.groups;
+    // The source's name is suggested, in a field: shop is the one source of raw_shop.
+    check(refunds.source === "shop" && refunds.kind === "written by hand" && refunds.file === "models/sources.yml", `group ${JSON.stringify(refunds)}`);
+    check(JSON.stringify(refunds.rows) === JSON.stringify([{ name: "refunds", read: "raw_reads.sql:2", ticked: true }]), `rows ${JSON.stringify(refunds.rows)}`);
+    const nameShot = await sourcesShot("authoring 13 a table written by hand in the Sources tab");
     await clearNotifications();
-    await vscode.commands.executeCommand("refactorPreview.apply");
+    check(await clickSourcesButton("Declare 1 table"), "no Declare 1 table button");
     await waitFor(() => read(SOURCES) === `${originalSources}      - name: payments\n      - name: refunds\n`, 20000, "sources.yml to hold refunds");
     check(!docOf(SOURCES)?.isDirty, "sources.yml is left with unsaved changes");
-    const declared = await waitNotification((text) => text === "Declared shop.refunds in models/sources.yml.", "the closing message");
+    const declared = await waitSources((s) => s.live.startsWith("Declared shop.refunds in models/sources.yml."), "the sentence after the declaration");
     check(declared.buttons.includes("Use source() in 1 model"), `buttons ${JSON.stringify(declared.buttons)}`);
 
-    check(await clickNotificationButton("Use source() in 1 model"), "no Use source() in 1 model button");
+    check(await clickSourcesButton("Use source() in 1 model"), "no Use source() in 1 model button");
     const group = await previewGroupedBy("Write ref() and source() in 1 model");
     check(group.includes("Write 2 tables of models/marts/raw_reads.sql as source()"), "the preview does not name the two tables");
     const previewShot = shot("authoring 13 the preview of source() in raw_reads");
@@ -5671,10 +5729,10 @@ async function authoringChecks() {
     await ready(8);
     await vscode.commands.executeCommand("workbench.action.closeEditorsInOtherGroups");
     // Nothing is missing now.
-    await clearNotifications();
     await vscode.commands.executeCommand("dbtS2.addMissingSources");
-    const none = await waitNotification((text) => text === "No source is missing in style_vault.", "the sentence that no source is missing");
-    return { warning: warning.message, said: wroteMessage.text, none: none.text, compiled: queryBefore, nameShot, previewShot };
+    const none = await waitSources((s) => s.none === "Every table the project reads is declared.", "the sentence that no source is missing");
+    check(!none.buttons.some((b) => b.startsWith("Declare")), `buttons ${JSON.stringify(none.buttons)}`);
+    return { warning: warning.message, said: wroteMessage.text, none: none.none, compiled: queryBefore, nameShot, previewShot };
   });
 
   await step("authoring 14: the light bulb on a table that nothing declares offers Add as a source, and a hostile argument is never used", async () => {
@@ -5690,25 +5748,25 @@ async function authoringChecks() {
     const add = actions.find((a) => a.title === title);
     check(add, `actions ${JSON.stringify(actions.map((a) => a.title))}`);
     check(add.command?.command === "dbtS2.addSource" && JSON.stringify(add.command.arguments) === JSON.stringify(["other_db.ledger"]), `the action runs ${JSON.stringify(add.command)}`);
-    // The light bulb's own argument goes to the question of the source's name; nothing is written.
-    void vscode.commands.executeCommand(add.command.command, ...add.command.arguments);
-    const named = await waitQuickInput("dbt S2: name of the source", "the question for the source's name");
-    await escape();
-    await waitFor(async () => !(await quickInputShown()), 5000, "the box to close");
-    // An argument that is no database.table of plain names is not used: the command asks which table.
+    // The light bulb's own argument opens the Sources tab with that table ticked; nothing is written.
     const before = read(SOURCES);
+    await vscode.commands.executeCommand(add.command.command, ...add.command.arguments);
+    const named = await waitSources((s) => s.groups.some((g) => g.rows.some((r) => r.name === "ledger" && r.ticked)), "the Sources tab with other_db.ledger ticked", 30000);
+    const ledger = named.groups.find((g) => g.rows.some((r) => r.name === "ledger"));
+    check(ledger.source === "other_db" && ledger.kind === "written by hand", `group ${JSON.stringify(ledger)}`);
+    check(named.counter === "1 of 1 table ticked", `counter "${named.counter}"`);
+    // An argument that is no database.table of plain names is not used: the tab ticks nothing and waits for a table to be typed.
     const hostile = ["a.b; drop", "x".repeat(5000), "a.b\nc.d"];
     for (const argument of hostile) {
-      const done = vscode.commands.executeCommand("dbtS2.addSource", argument);
-      const pick = await waitQuickInput("dbt S2: add a source", `the pick that asks which table, for ${JSON.stringify(argument.slice(0, 20))}`, true);
-      check(pick.rows.some((r) => r.label === "other_db.ledger") && pick.rows.some((r) => r.label === "Type a table…"), `rows ${JSON.stringify(pick.rows)}`);
-      await escape();
-      await done;
-      await waitFor(async () => !(await quickInputShown()), 5000, "the box to close");
+      await vscode.commands.executeCommand("dbtS2.addSource", argument);
+      const shown = await waitSources((s) => s.counter === "0 of 1 table ticked", `the tab with nothing ticked, for ${JSON.stringify(argument.slice(0, 20))}`);
+      check(shown.groups.every((g) => g.rows.every((r) => !r.ticked)), `rows ${JSON.stringify(shown.groups)}`);
+      check(shown.focused === "database.table", `the focus is on "${shown.focused}", not on the field to type a table`);
+      check(!shown.groups.some((g) => g.rows.some((r) => r.name.includes("drop") || r.name.includes("xxx"))), "the argument became a row");
     }
     check(read(SOURCES) === before, "sources.yml changed");
     check(!(await previewOpen()), "a preview is open after the hostile arguments");
-    return { title, named: named.message, hostile: hostile.map((a) => a.length) };
+    return { title, named: ledger, hostile: hostile.map((a) => a.length) };
   });
 
   await step("authoring 15: Convert to dbt Model on a model, on scratch SQL, and where it refuses", async () => {
@@ -5773,11 +5831,15 @@ async function authoringChecks() {
     check(unknown.buttons.includes("Add as Sources…"), `buttons ${JSON.stringify(unknown.buttons)}`);
     const sentenceShot = shot("authoring 15 a table the project does not have");
     check(await clickNotificationButton("Add as Sources…"), "no Add as Sources… button");
-    const pick = await waitQuickInput("dbt S2: add missing sources to style_vault", "the pick of the tables", true);
-    check(pick.rows.some((r) => r.label === "other_db.ledger"), `rows ${JSON.stringify(pick.rows)}`);
-    await escape();
-    await waitFor(async () => !(await quickInputShown()), 5000, "the box to close");
-    return { wroteOne: wroteOne.text, made: made.text, refused, unknown: unknown.text, dialogShot, sentenceShot };
+    const waiting = await waitSources((s) => s.banners.includes("Convert to dbt Model goes on once these tables are declared."), "the Sources tab waiting for the declaration", 30000);
+    check(waiting.groups.some((g) => g.rows.some((r) => r.name === "ledger" && r.ticked)), `rows ${JSON.stringify(waiting.groups)}`);
+    check(waiting.buttons.includes("Cancel"), `buttons ${JSON.stringify(waiting.buttons)}`);
+    const waitingShot = await sourcesShot("authoring 15 the Sources tab waits for Convert to dbt Model");
+    const before = read(SOURCES);
+    check(await clickSourcesButton("Cancel"), "no Cancel button");
+    await waitSources((s) => !s.banners.some((b) => b.startsWith("Convert to dbt Model")) && !s.buttons.includes("Cancel"), "the tab to wait no more");
+    check(read(SOURCES) === before, "sources.yml changed after Cancel");
+    return { wroteOne: wroteOne.text, made: made.text, refused, unknown: unknown.text, dialogShot, sentenceShot, waitingShot };
   });
 
   await step("authoring 16: the models and sources of the steps before are put back", async () => {

@@ -1,6 +1,6 @@
-// Add Missing Sources and Add Source…: the lines they show, the questions they ask and the words they say.
-// No `vscode` import: unit-tested. A table, a source or a file comes from the repository or from what the person
-// typed: it is shown as plain text and checked before it goes back to the server.
+// Add Missing Sources, Add Source… and the Sources tab: what a table is, the names and files a declaration takes, and the
+// words said after it. No `vscode` import: unit-tested. A table, a source or a file comes from the repository or from
+// what the person typed: it is shown as plain text and checked before it goes back to the server.
 
 import type { FileLocation } from "./generated/FileLocation";
 import type { MissingSource } from "./generated/MissingSource";
@@ -22,16 +22,6 @@ export function plainText(text: string, most = 80): string {
   const line = text.replace(UNSEEN, " ").replace(/`/g, "'").replace(/\s+/g, " ").trim();
   const characters = [...line];
   return characters.length > most ? `${characters.slice(0, most - 1).join("")}…` : line;
-}
-
-/** `$(name)` in a pick's label draws an icon; a backslash in front shows the text as it is. */
-export function escapeIcons(text: string): string {
-  return text.replace(/\$\(([\w-]+(?:~[\w-]+)?)\)/g, "\\$&");
-}
-
-/** A repository's text as a pick shows it. */
-export function pickText(text: string, most = 80): string {
-  return escapeIcons(plainText(text, most));
 }
 
 /** A count as the words of dbt S2 write it: 1,200. */
@@ -69,8 +59,6 @@ export function parseTable(text: unknown): TableName | undefined {
   return { database: parts[0], table: parts[1] };
 }
 
-export const TABLE_PROMPT = "The table, as database.table";
-export const TABLE_PLACEHOLDER = "raw.orders";
 export const TABLE_FORMAT = "Write the table as database.table: two names of letters, digits, _, $ and -, with one dot between them.";
 export const TABLE_TOO_LONG = `A name is at most ${MOST_NAME_CHARS} characters.`;
 
@@ -93,10 +81,6 @@ export function readSourceName(text: string): string | undefined {
   return isPlainName(name) ? name : undefined;
 }
 
-export function sourceNameProblem(text: string): string | undefined {
-  return readSourceName(text) === undefined ? SOURCE_NAME_FORMAT : undefined;
-}
-
 export const NEW_FILE_FORMAT = "Write a path from the project's folder that ends in .yml or .yaml, with no .. in it, like models/sources.yml.";
 const MOST_PATH_CHARS = 260;
 
@@ -106,10 +90,6 @@ export function readNewFile(text: string): string | undefined {
   if (file === "" || file.length > MOST_PATH_CHARS || HAS_UNSEEN.test(file) || /[\\:`'"*?<>|]/.test(file)) return undefined;
   if (file.startsWith("/") || file.startsWith("~") || !/\.ya?ml$/i.test(file)) return undefined;
   return file.split("/").every((part) => part !== "" && part !== "." && part !== "..") ? file : undefined;
-}
-
-export function newFileProblem(text: string): string | undefined {
-  return readNewFile(text) === undefined ? NEW_FILE_FORMAT : undefined;
 }
 
 // ---- What the server lists -----------------------------------------------------------
@@ -143,7 +123,7 @@ export function placeText(location: FileLocation): string {
     name = last;
   }
   const line = location.range?.start?.line;
-  const shown = pickText(name, 60);
+  const shown = plainText(name, 60);
   return typeof line === "number" && Number.isInteger(line) && line >= 0 ? `${shown}:${line + 1}` : shown;
 }
 
@@ -161,64 +141,7 @@ export function readersText(item: Pick<MissingSource, "readBy" | "readers">): st
 export const CALLS_HEADING = "source() calls that no file declares";
 export const HAND_WRITTEN_HEADING = "Tables written by hand";
 
-export type PickRow =
-  | { kind: "heading"; label: string }
-  | { kind: "table"; item: MissingSource; label: string; description: string; detail: string | undefined };
-
-function tableRow(item: MissingSource): PickRow {
-  const columns = item.knownColumns > 0 ? `with ${plural(item.knownColumns, "column")} from the warehouse` : undefined;
-  return { kind: "table", item, label: pickText(tableName(item)), description: readersText(item), detail: columns };
-}
-
-/** The lines of the pick: the calls first, then the tables written by hand, each group under its heading. */
-export function pickRows(items: readonly MissingSource[]): PickRow[] {
-  const calls = items.filter((item) => !isHandWritten(item));
-  const written = items.filter(isHandWritten);
-  return [
-    ...(calls.length > 0 ? [{ kind: "heading", label: CALLS_HEADING } as const, ...calls.map(tableRow)] : []),
-    ...(written.length > 0 ? [{ kind: "heading", label: HAND_WRITTEN_HEADING } as const, ...written.map(tableRow)] : []),
-  ];
-}
-
-export function noMissingSources(project: string): string {
-  return `No source is missing in ${plainText(project)}.`;
-}
-
-// ---- The questions -------------------------------------------------------------------
-
-export function addMissingTitle(project: string): string {
-  return `dbt S2: add missing sources to ${pickText(project)}`;
-}
-
-export const ADD_MISSING_PLACEHOLDER = "Untick what should not become a source";
-export const ADD_ONE_TITLE = "dbt S2: add a source";
-export const ADD_ONE_PLACEHOLDER = "Pick a table, or type one";
-export const TYPE_A_TABLE = "Type a table…";
-export const NEW_FILE = "New file…";
-export const NEW_FILE_PROMPT = "The new sources file, from the project's folder";
-export const SOURCE_NAME_TITLE = "dbt S2: name of the source";
-
-/** The tables of a question, as `raw.orders and 2 more`. */
-export function tablesText(items: readonly Pick<MissingSource, "database" | "source" | "table">[]): string {
-  return listText(items.map(tableName), 1);
-}
-
-export interface NameGroup {
-  /** The name dbt S2 suggests, which the tables of the group share. */
-  suggested: string;
-  items: MissingSource[];
-}
-
-/** The tables written by hand, grouped by the source name suggested for them: one question for each group, not for each table. */
-export function nameGroups(chosen: readonly MissingSource[]): NameGroup[] {
-  const groups = new Map<string, MissingSource[]>();
-  for (const item of chosen) if (isHandWritten(item)) groups.set(item.source, [...(groups.get(item.source) ?? []), item]);
-  return [...groups].map(([suggested, items]) => ({ suggested, items }));
-}
-
-export function sourceNamePrompt(group: NameGroup): string {
-  return `The source for ${tablesText(group.items)}`;
-}
+// ---- The names and files of a declaration -----------------------------------------
 
 /** The source each table goes under: the name a call writes, or the one the person gave to its group. */
 export function finalSource(item: MissingSource, names: ReadonlyMap<string, string>): string {
@@ -247,31 +170,6 @@ export function knownFile(group: FileGroup, sourceFiles: readonly SourceFile[]):
   if (suggested.size === 1 && typeof only === "string") return only;
   const declaring = sourceFiles.filter((file) => file.sources.includes(group.source));
   return declaring.length === 1 ? declaring[0].file : undefined;
-}
-
-export type FileChoice = { kind: "file"; file: string; label: string; description: string } | { kind: "new"; label: string; description: string };
-
-/** The files to pick from: the ones a table suggests first, then the project's other sources files, then *New file…*. */
-export function fileChoices(group: FileGroup, sourceFiles: readonly SourceFile[]): FileChoice[] {
-  const suggested = new Set(group.items.map((item) => item.suggestedFile).filter((file): file is string => typeof file === "string"));
-  const ordered = [...sourceFiles.filter((file) => suggested.has(file.file)), ...sourceFiles.filter((file) => !suggested.has(file.file))];
-  return [
-    ...ordered.map((file): FileChoice => ({
-      kind: "file",
-      file: file.file,
-      label: pickText(file.file, 120),
-      description: file.sources.length === 0 ? "" : `declares ${listText(file.sources, 3)}`,
-    })),
-    { kind: "new", label: NEW_FILE, description: "a new YAML file in the project" },
-  ];
-}
-
-export function fileTitle(group: FileGroup): string {
-  return `dbt S2: which file declares the source ${plainText(group.source)}?`;
-}
-
-export function filePlaceholder(group: FileGroup): string {
-  return `For ${tablesText(group.items)}`;
 }
 
 /** The items to plan, from the tables the person ticked and what they answered; undefined when a source has no file. */

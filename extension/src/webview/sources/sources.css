@@ -1,0 +1,411 @@
+/* The Sources tab. Built on the Documentation tab's sheet (docs.css) and the Results view's (results.css): the same top
+   row, banners, section titles, pills, rows, filter and empty states. What is its own: the tick of each table, the head of
+   each source with its name and its file, and the YAML that will be written, beside the tables while the tab is wide.
+   Nothing here is a fixed colour. */
+
+body {
+  --code-bg: var(--vscode-textCodeBlock-background, color-mix(in srgb, var(--fg) 6%, transparent));
+  --added: var(--vscode-diffEditor-insertedLineBackground, color-mix(in srgb, var(--ok) 16%, transparent));
+  --added-mark: var(--vscode-gitDecoration-addedResourceForeground, var(--ok));
+  --removed: var(--vscode-diffEditor-removedLineBackground, color-mix(in srgb, var(--fail) 16%, transparent));
+  --removed-mark: var(--vscode-gitDecoration-deletedResourceForeground, var(--fail));
+}
+
+/* The tables at the left, what they write at the right; under each other when the tab is narrow. */
+.sources-layout {
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr);
+}
+
+.sources-layout.alone {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.sources .rows {
+  --cols: 20px minmax(160px, 1.6fr) minmax(140px, 1.2fr) 96px;
+}
+
+.sources .row {
+  align-items: center;
+  min-height: 26px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  contain-intrinsic-size: auto 26px;
+}
+
+.sources .row:not(.ticked) .name {
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.c-tick {
+  display: flex;
+  align-items: center;
+}
+
+input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--vscode-checkbox-selectBackground, var(--vscode-button-background));
+  cursor: pointer;
+}
+
+input[type="checkbox"]:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.c-read {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.reader {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-cols {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.typed-mark {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: italic;
+  font-weight: normal;
+}
+
+/* The head of a source: its tick, its name, what kind of tables it holds, and the file it is declared in. */
+.group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 30px;
+  margin-top: 6px;
+  padding: 3px var(--pad);
+  border-bottom: 1px solid var(--cell-line);
+  background: color-mix(in srgb, var(--fg) 3%, transparent);
+}
+
+.group-head .c-tick {
+  width: 20px;
+  flex: none;
+}
+
+.group-source {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.group-source .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.from {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.source-name {
+  font-weight: 600;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.group-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.group-file select {
+  height: 22px;
+  max-width: min(440px, 48vw);
+  min-width: 0;
+  padding: 0 4px;
+  border: 1px solid var(--vscode-dropdown-border, var(--field-edge));
+  border-radius: 2px;
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+  color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  field-sizing: content;
+}
+
+.inline-field {
+  height: 22px;
+  width: 160px;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--field-edge);
+  border-radius: 2px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.inline-field.path {
+  width: 220px;
+  font-weight: normal;
+}
+
+.inline-field:focus,
+.filter:focus {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.inline-field.invalid,
+.filter.invalid {
+  border-color: var(--error);
+}
+
+.group-problem {
+  flex: 1 1 100%;
+  padding-left: 32px;
+  color: var(--error);
+  font-size: 12px;
+}
+
+.none-missing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px var(--pad);
+}
+
+.none-missing .icon {
+  color: var(--ok);
+}
+
+/* A table no model reads yet, typed. */
+.add-table {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 10px var(--pad) 12px;
+}
+
+.add-label {
+  margin-right: 4px;
+}
+
+.add-table .filter {
+  width: 220px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.add-table .button {
+  height: 22px;
+}
+
+/* What will be written: one block a file, the lines around each change muted, what is added marked as a diff marks it. */
+.written {
+  min-width: 0;
+  padding: 8px var(--pad) 12px;
+  border-left: 1px solid var(--edge);
+}
+
+.written .section-title {
+  margin-bottom: 6px;
+}
+
+.written-title {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.written-wait {
+  height: 64px;
+  border-radius: 2px;
+  background: var(--soft);
+  opacity: 0.5;
+}
+
+.file-preview + .file-preview {
+  margin-top: 12px;
+}
+
+.file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 4px;
+}
+
+.file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.file-name:disabled {
+  color: var(--fg);
+  cursor: default;
+  text-decoration: none;
+}
+
+.change-count {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.code {
+  overflow-x: auto;
+  padding: 4px 0;
+  border: 1px solid var(--cell-line);
+  border-radius: 2px;
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.code-row {
+  display: grid;
+  grid-template-columns: 40px 16px max-content;
+  min-width: 100%;
+  width: max-content;
+}
+
+.code-row .ln {
+  padding-right: 8px;
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  opacity: 0.8;
+}
+
+.code-row .mark {
+  color: var(--muted);
+  text-align: center;
+  user-select: none;
+}
+
+.code-row .text {
+  padding-right: 12px;
+  white-space: pre;
+}
+
+.code-row.context .text {
+  color: var(--muted);
+}
+
+.code-row.added {
+  background: var(--added);
+}
+
+.code-row.added .mark {
+  color: var(--added-mark);
+}
+
+.code-row.removed {
+  background: var(--removed);
+}
+
+.code-row.removed .mark {
+  color: var(--removed-mark);
+}
+
+.code-row.removed .text {
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--removed-mark) 60%, transparent);
+}
+
+.code-row.gap .text {
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.more {
+  margin-top: 4px;
+}
+
+.banner .button {
+  flex: none;
+  height: 22px;
+  margin-left: auto;
+}
+
+@media (max-width: 900px) {
+  .sources-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .written {
+    border-top: 1px solid var(--edge);
+    border-left: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .sources .rows {
+    --cols: 20px minmax(0, 1fr) auto;
+  }
+
+  .sources .row {
+    grid-template-areas:
+      "tick name cols"
+      "tick read read";
+  }
+
+  .sources .row .c-tick {
+    grid-area: tick;
+  }
+
+  .sources .row .c-name {
+    grid-area: name;
+  }
+
+  .sources .row .c-read {
+    grid-area: read;
+  }
+
+  .sources .row .c-cols {
+    grid-area: cols;
+  }
+
+  .group-file {
+    margin-left: 32px;
+  }
+}
+
+body.vscode-high-contrast .code,
+body.vscode-high-contrast .group-head,
+body.vscode-high-contrast .inline-field {
+  border: 1px solid var(--vscode-contrastBorder);
+}
+
+body.vscode-high-contrast .code-row.added {
+  outline: 1px dashed var(--added-mark);
+  outline-offset: -1px;
+}

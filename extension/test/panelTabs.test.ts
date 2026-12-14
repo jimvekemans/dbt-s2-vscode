@@ -21,9 +21,9 @@ test("the views are offered together, and only when that changes", async () => {
   const { calls, tabs } = recorded();
   await tabs.offer(true);
   await tabs.offer(true);
-  assert.deepEqual(calls, ["dbtS2.lineageView=true", "dbtS2.resultsView=true", "dbtS2.modifiedView=true", "dbtS2.docsView=true"]);
+  assert.deepEqual(calls, ["dbtS2.lineageView=true", "dbtS2.resultsView=true", "dbtS2.modifiedView=true", "dbtS2.docsView=true", "dbtS2.sourcesView=true"]);
   await tabs.offer(false);
-  assert.deepEqual(calls.slice(4), ["dbtS2.lineageView=false", "dbtS2.resultsView=false", "dbtS2.modifiedView=false", "dbtS2.docsView=false"]);
+  assert.deepEqual(calls.slice(5), ["dbtS2.lineageView=false", "dbtS2.resultsView=false", "dbtS2.modifiedView=false", "dbtS2.docsView=false", "dbtS2.sourcesView=false"]);
 });
 
 test("the first view to open offers the others again; a view that is open is never taken away", async () => {
@@ -38,19 +38,28 @@ test("the first view to open offers the others again; a view that is open is nev
     "dbtS2.modifiedView=true",
     "dbtS2.docsView=false",
     "dbtS2.docsView=true",
+    "dbtS2.sourcesView=false",
+    "dbtS2.sourcesView=true",
   ]);
   calls.length = 0;
   await tabs.viewOpened("lineage");
-  assert.deepEqual(calls, ["dbtS2.modifiedView=false", "dbtS2.modifiedView=true", "dbtS2.docsView=false", "dbtS2.docsView=true"], "Results is open: offering it again would close it");
+  assert.deepEqual(
+    calls,
+    ["dbtS2.modifiedView=false", "dbtS2.modifiedView=true", "dbtS2.docsView=false", "dbtS2.docsView=true", "dbtS2.sourcesView=false", "dbtS2.sourcesView=true"],
+    "Results is open: offering it again would close it",
+  );
   calls.length = 0;
   await tabs.viewOpened("modified");
-  assert.deepEqual(calls, ["dbtS2.docsView=false", "dbtS2.docsView=true"], "the other three are open, but the Documentation tab is not");
+  assert.deepEqual(calls, ["dbtS2.docsView=false", "dbtS2.docsView=true", "dbtS2.sourcesView=false", "dbtS2.sourcesView=true"], "the other three are open, but Documentation and Sources are not");
   calls.length = 0;
   await tabs.viewOpened("docs");
-  assert.deepEqual(calls, [], "all four are open");
+  assert.deepEqual(calls, ["dbtS2.sourcesView=false", "dbtS2.sourcesView=true"], "only Sources is not open");
+  calls.length = 0;
+  await tabs.viewOpened("sources");
+  assert.deepEqual(calls, [], "all five are open");
 });
 
-test("Lineage opening first offers Results, Modified and Documentation again", async () => {
+test("Lineage opening first offers Results, Modified, Documentation and Sources again", async () => {
   const { calls, tabs } = recorded();
   await tabs.offer(true);
   calls.length = 0;
@@ -62,10 +71,12 @@ test("Lineage opening first offers Results, Modified and Documentation again", a
     "dbtS2.modifiedView=true",
     "dbtS2.docsView=false",
     "dbtS2.docsView=true",
+    "dbtS2.sourcesView=false",
+    "dbtS2.sourcesView=true",
   ]);
 });
 
-test("the Documentation tab opening first offers the three others again", async () => {
+test("the Documentation tab opening first offers the four others again", async () => {
   const { calls, tabs } = recorded();
   await tabs.offer(true);
   calls.length = 0;
@@ -77,6 +88,8 @@ test("the Documentation tab opening first offers the three others again", async 
     "dbtS2.resultsView=true",
     "dbtS2.modifiedView=false",
     "dbtS2.modifiedView=true",
+    "dbtS2.sourcesView=false",
+    "dbtS2.sourcesView=true",
   ]);
 });
 
@@ -87,12 +100,13 @@ test("a view that closed counts as not open", async () => {
   await tabs.viewOpened("lineage");
   await tabs.viewOpened("modified");
   await tabs.viewOpened("docs");
+  await tabs.viewOpened("sources");
   tabs.viewClosed("lineage");
   tabs.viewClosed("results");
   tabs.viewClosed("modified");
   calls.length = 0;
   await tabs.viewOpened("modified");
-  assert.deepEqual(calls, ["dbtS2.lineageView=false", "dbtS2.lineageView=true", "dbtS2.resultsView=false", "dbtS2.resultsView=true"], "Documentation is still open: it is left alone");
+  assert.deepEqual(calls, ["dbtS2.lineageView=false", "dbtS2.lineageView=true", "dbtS2.resultsView=false", "dbtS2.resultsView=true"], "Documentation and Sources are still open: they are left alone");
 });
 
 test("the last project going wins over a view that just opened", async () => {
@@ -101,7 +115,7 @@ test("the last project going wins over a view that just opened", async () => {
   const opened = tabs.viewOpened("results");
   const gone = tabs.offer(false);
   await Promise.all([opened, gone]);
-  assert.deepEqual(calls.slice(-5), ["dbtS2.docsView=true", "dbtS2.lineageView=false", "dbtS2.resultsView=false", "dbtS2.modifiedView=false", "dbtS2.docsView=false"]);
+  assert.deepEqual(calls.slice(-6), ["dbtS2.sourcesView=true", "dbtS2.lineageView=false", "dbtS2.resultsView=false", "dbtS2.modifiedView=false", "dbtS2.docsView=false", "dbtS2.sourcesView=false"]);
   calls.length = 0;
   await tabs.viewOpened("lineage");
   assert.deepEqual(calls, [], "nothing is offered without a project");
@@ -117,12 +131,15 @@ test("settled waits until VS Code has been told everything asked so far", async 
     "dbtS2.resultsView=true",
     "dbtS2.modifiedView=true",
     "dbtS2.docsView=true",
+    "dbtS2.sourcesView=true",
     "dbtS2.lineageView=false",
     "dbtS2.lineageView=true",
     "dbtS2.modifiedView=false",
     "dbtS2.modifiedView=true",
     "dbtS2.docsView=false",
     "dbtS2.docsView=true",
+    "dbtS2.sourcesView=false",
+    "dbtS2.sourcesView=true",
   ]);
 });
 
@@ -133,4 +150,5 @@ test("the keys are the ones the views of package.json wait for", () => {
   assert.equal(whens.get("dbtS2.results"), PANEL_VIEW_KEYS.results);
   assert.equal(whens.get("dbtS2.modified"), PANEL_VIEW_KEYS.modified);
   assert.equal(whens.get("dbtS2.docs"), PANEL_VIEW_KEYS.docs);
+  assert.equal(whens.get("dbtS2.sources"), PANEL_VIEW_KEYS.sources);
 });
