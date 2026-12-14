@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+The editor title of a model, laid out as dbt Power User lays it out:
+
+- **Four buttons beside the run menu**: *Preview Model* (the rows, **Ctrl+Enter**), *Run Model*, *Test Model* and *Open Compiled SQL* (**Ctrl+'**). Every entry of the run menu has an icon now, and the button shows the one you chose last. Scratch SQL keeps its own run menu and gets none of the new buttons.
+- **Build with Options…**, in the run menu and the Command Palette, builds the model with what you tick: *Upstream* (`+model`), *Downstream* (`model+`) and *Full refresh* (`--full-refresh`, which rebuilds incremental models and seeds from scratch). While you tick, its title names the build (`Build with Downstream orders_incremental (full refresh)`) and its placeholder shows the exact command line; the boxes are ticked again next time in that workspace.
+- **A full refresh adds `--full-refresh` last**, after `dbtS2.dbt.buildArgs`, unless they hold `--full-refresh` or `-f` already. *Show Runs* keeps it: the row's title ends in `(full refresh)`, and *Run Again* runs it with the flag again. A test with a full refresh is refused, since `dbt test` does not take the flag. A `dbt-runs.json` of an earlier version reads as before.
+- The buttons show in every `.sql` file of the project that is not scratch SQL, so also in a macro file, where they answer `dbt S2: open a model of the project first.`
+- The language server's `dbtS2/dbtCommand` takes an optional `refresh` (`normal` or `full`), and `dbtS2/dbtRunEnded` and the rows of Show Runs carry it.
+
 ## 1.1.0
 
 What dbt Power User had and dbt S2 lacked, and sources:
