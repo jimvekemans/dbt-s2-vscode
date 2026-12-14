@@ -8,7 +8,6 @@ import {
   DOWNLOADED,
   DOWNLOAD_PROGRESS_TITLE,
   NOTHING_TO_DOWNLOAD,
-  OLDEST_GLIBC,
   downloadPercent,
   driverDownloadProblem,
   machineProblem,
@@ -22,20 +21,28 @@ export function downloadError(error: unknown): DownloadError {
   return error instanceof DownloadError ? error : new DownloadError("network", (error as Error)?.message ?? String(error));
 }
 
-/** This machine; the glibc from Node's own report, which has none on musl. */
+/**
+ * This machine. The glibc is the one Node's own report names, when it names one: VS Code's server runtime may leave it
+ * out on a glibc Linux, so that is no sign of musl. Musl is told by its loader, `/lib/ld-musl-<arch>.so.1`.
+ */
 export function thisMachine(): Machine {
   let glibc: string | undefined;
+  let musl = false;
   if (process.platform === "linux") {
     try {
       const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: unknown } } | undefined;
       const found = report?.header?.glibcVersionRuntime;
       glibc = typeof found === "string" && found !== "" ? found : undefined;
     } catch {
-      // Without a report the glibc is not known: taken as new enough, and the server says so if it is not.
-      glibc = OLDEST_GLIBC;
+      glibc = undefined;
+    }
+    try {
+      musl = glibc === undefined && fs.readdirSync("/lib").some((name) => /^ld-musl-.+\.so\.1$/.test(name));
+    } catch {
+      musl = false;
     }
   }
-  return { os: process.platform, arch: process.arch, glibc };
+  return { os: process.platform, arch: process.arch, glibc, musl };
 }
 
 function isFile(file: string): boolean {

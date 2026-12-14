@@ -20,11 +20,15 @@ export const DRIVER_PROGRESS_TITLE = "dbt S2: downloading the SingleStore driver
 
 export const DOWNLOAD_PROGRESS_TITLE = "dbt S2: downloading the server and the SingleStore driver";
 
-/** The machine the extension runs on: `process.platform`, `process.arch`, and the glibc of a Linux (none: musl). */
+/**
+ * The machine the extension runs on: `process.platform`, `process.arch`, the glibc of a Linux when it is known, and
+ * whether its C library is musl (found by musl's own loader, not by a glibc that is not named).
+ */
 export interface Machine {
   os: string;
   arch: string;
   glibc: string | undefined;
+  musl: boolean;
 }
 
 /** The status bar on a machine no build of the server runs on. */
@@ -35,7 +39,7 @@ export const OLDEST_GLIBC = "2.34";
 
 /** The server is built for Linux on x86-64 with glibc 2.34 or newer: says what this machine is when it is not that. */
 export function machineProblem(machine: Machine): string | undefined {
-  const { os, arch, glibc } = machine;
+  const { os, arch, glibc, musl } = machine;
   const elsewhere = "Open the folder in WSL, a dev container or over SSH, and dbt S2 runs on the Linux side";
   const own = "or set dbtS2.server.path to a dbt-s2 built for this machine";
   if (os === "win32" || os === "darwin") {
@@ -44,10 +48,11 @@ export function machineProblem(machine: Machine): string | undefined {
   }
   if (os !== "linux") return `dbt S2 runs on Linux on x86-64, and this window runs on ${os} (${arch}). ${elsewhere}, ${own}.`;
   if (arch !== "x64") return `dbt S2 runs on Linux on x86-64, and this machine is Linux on ${arch}. Use a machine or container on x86-64, ${own}.`;
-  if (glibc === undefined) {
+  if (musl && glibc === undefined) {
     return `The dbt S2 server needs glibc ${OLDEST_GLIBC} or newer, and this Linux has none (musl, as on Alpine). Use a container based on Debian, Ubuntu or RHEL, ${own}.`;
   }
-  if (olderThan(glibc, OLDEST_GLIBC)) {
+  // A glibc that is not known is taken as new enough: the server says so itself if it is not.
+  if (glibc !== undefined && olderThan(glibc, OLDEST_GLIBC)) {
     return `The dbt S2 server needs glibc ${OLDEST_GLIBC} or newer, and this Linux has glibc ${glibc}. Use Debian 12, Ubuntu 22.04, RHEL 9 or newer, ${own}.`;
   }
   return undefined;
