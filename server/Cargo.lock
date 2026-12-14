@@ -3039,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "dbt-s2"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "arrow",
  "chrono",
@@ -5659,7 +5659,7 @@ dependencies = [
 
 [[package]]
 name = "kit-log"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -7689,7 +7689,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s2-adbc"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "adbc_core",
  "arrow",
@@ -7704,18 +7704,18 @@ dependencies = [
 
 [[package]]
 name = "s2-cards"
-version = "1.2.1"
+version = "1.2.2"
 
 [[package]]
 name = "s2-catalog"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-sql",
 ]
 
 [[package]]
 name = "s2-complete"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-catalog",
  "s2-draft",
@@ -7725,7 +7725,7 @@ dependencies = [
 
 [[package]]
 name = "s2-dbt"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "chrono",
  "serde",
@@ -7735,7 +7735,7 @@ dependencies = [
 
 [[package]]
 name = "s2-diagnose"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-catalog",
  "s2-draft",
@@ -7746,14 +7746,14 @@ dependencies = [
 
 [[package]]
 name = "s2-draft"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-sql",
 ]
 
 [[package]]
 name = "s2-engine"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "arrow",
  "dbt-adapter",
@@ -7792,7 +7792,7 @@ dependencies = [
 
 [[package]]
 name = "s2-format"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-draft",
  "s2-sql",
@@ -7800,7 +7800,7 @@ dependencies = [
 
 [[package]]
 name = "s2-functions"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -7808,7 +7808,7 @@ dependencies = [
 
 [[package]]
 name = "s2-graph"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-catalog",
  "s2-lineage",
@@ -7818,7 +7818,7 @@ dependencies = [
 
 [[package]]
 name = "s2-lineage"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-catalog",
  "s2-sql",
@@ -7828,7 +7828,7 @@ dependencies = [
 
 [[package]]
 name = "s2-lint"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-catalog",
  "s2-graph",
@@ -7840,7 +7840,7 @@ dependencies = [
 
 [[package]]
 name = "s2-live"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "arrow",
  "chrono",
@@ -7860,7 +7860,7 @@ dependencies = [
 
 [[package]]
 name = "s2-lsp"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "arrow",
  "chrono",
@@ -7897,7 +7897,7 @@ dependencies = [
 
 [[package]]
 name = "s2-outline"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-draft",
  "s2-sql",
@@ -7905,7 +7905,7 @@ dependencies = [
 
 [[package]]
 name = "s2-project"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-catalog",
  "s2-sourcemap",
@@ -7916,7 +7916,7 @@ dependencies = [
 
 [[package]]
 name = "s2-queryplan"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -7925,7 +7925,7 @@ dependencies = [
 
 [[package]]
 name = "s2-refactor"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "dbt-yaml",
  "s2-catalog",
@@ -7945,14 +7945,14 @@ dependencies = [
 
 [[package]]
 name = "s2-sourcemap"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-sql",
 ]
 
 [[package]]
 name = "s2-sql"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "serde_json",
  "sqlparser 0.64.0",
@@ -7960,7 +7960,7 @@ dependencies = [
 
 [[package]]
 name = "s2-types"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "s2-functions",
  "s2-sql",
@@ -7970,7 +7970,7 @@ dependencies = [
 
 [[package]]
 name = "s2-warehouse"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "arrow",
  "s2-catalog",
