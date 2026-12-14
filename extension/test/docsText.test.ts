@@ -33,7 +33,10 @@ import {
   shortcutText,
   stateTone,
   STATE_HINTS,
+  SAVED,
   STATE_LABELS,
+  closingOfSave,
+  docsFileKind,
   uriBase,
   visibleColumns,
   willBeWritten,
@@ -405,4 +408,28 @@ test("the drafts a webview saved are read back as far as they can be read", () =
   });
   for (const raw of [undefined, null, "drafts", {}, { drafts: "x" }, []]) assert.equal(readSavedDrafts(raw), undefined, JSON.stringify(raw));
   assert.deepEqual(readSavedDrafts({ drafts: [{ node: "", columns: [["x", "y"]] }, 5, null, { node: "a", columns: "x" }] }), { drafts: [] });
+});
+
+test("after a save the tab names the files that hold the descriptions in the editor only", () => {
+  const wrote = "Wrote 1 description to models/a.yml.";
+  assert.equal(closingOfSave(wrote, { open: [], failed: [] }), wrote);
+  assert.equal(
+    closingOfSave(wrote, { open: ["a.yml"], failed: [] }),
+    `${wrote} a.yml had changes of your own, so it is not saved: the descriptions are in the editor until you save it.`,
+  );
+  assert.equal(
+    closingOfSave(wrote, { open: ["a.yml", "b.yml"], failed: ["c.yml"] }),
+    `${wrote} a.yml, b.yml had changes of your own, so they are not saved: the descriptions are in the editor until you save them. c.yml changed but could not be saved: save it yourself.`,
+  );
+  assert.equal(closingOfSave(" ", { open: [], failed: [] }), SAVED);
+});
+
+test("the project's own YAML files are no properties files", () => {
+  assert.equal(docsFileKind("/p/models/stg_orders.sql"), "sql");
+  assert.equal(docsFileKind("/p/models/schema.yml"), "properties");
+  assert.equal(docsFileKind("C:\\p\\models\\schema.YAML"), "properties");
+  for (const name of ["dbt_project.yml", "profiles.yml", "packages.yml", "dependencies.yml", "package-lock.yml", "selectors.yml", "dbt_s2.yml", "DBT_PROJECT.YML"]) {
+    assert.equal(docsFileKind(`/p/${name}`), undefined, name);
+  }
+  assert.equal(docsFileKind("/p/README.md"), undefined);
 });

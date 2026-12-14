@@ -5,6 +5,7 @@ import * as http from "node:http";
 import * as vscode from "vscode";
 import type { DbtRuns } from "./dbtRun";
 import {
+  DocsServers,
   GENERATE_DOCS_BUTTON,
   OPEN_ANYWAY_BUTTON,
   OPEN_DOCS_BUTTON,
@@ -40,8 +41,8 @@ const pause = () => new Promise<void>((resolve) => setTimeout(resolve, READY_PAU
 
 export class ProjectTasks implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
-  /** The docs server of each project folder that this window started and that still runs. */
-  private readonly serving = new Map<string, vscode.TaskExecution>();
+  /** The docs server of each project folder that this window started and that still runs, with the address it was started on. */
+  private readonly serving = new DocsServers<vscode.TaskExecution>();
 
   constructor(
     private readonly projects: Projects,
@@ -75,7 +76,9 @@ export class ProjectTasks implements vscode.Disposable {
     const line = await this.runs.composeTask(server, "openDocs");
     const url = line.url;
     if (url === null) return;
-    if (this.serving.has(server.projectDir)) return this.show(url);
+    // The address the server was started on, not the one the settings give now: nothing listens there if the port changed.
+    const running = this.serving.urlOf(server.projectDir);
+    if (running !== undefined) return this.show(running);
     if (!line.docsGenerated && !(await this.generateFirst(server, line.project))) return;
     if (await answers(url)) {
       const answer = await vscode.window.showWarningMessage(addressTaken(url), OPEN_ANYWAY_BUTTON);
@@ -86,7 +89,7 @@ export class ProjectTasks implements vscode.Disposable {
     const serve = this.runs.prepareTask(server, "openDocs", { arguments: line.arguments, title: line.title, model: null }, config);
     serve.isBackground = true;
     serve.presentationOptions = { reveal: vscode.TaskRevealKind.Silent, panel: vscode.TaskPanelKind.Dedicated, clear: true };
-    this.serving.set(server.projectDir, await vscode.tasks.executeTask(serve));
+    this.serving.add(server.projectDir, await vscode.tasks.executeTask(serve), url);
     const ready = await waitUntil(() => answers(url), { tries: READY_TRIES, pause, stopped: () => !this.serving.has(server.projectDir) });
     if (ready) return this.show(url);
     const stillRuns = this.serving.has(server.projectDir);
@@ -112,13 +115,11 @@ export class ProjectTasks implements vscode.Disposable {
   }
 
   private forget(execution: vscode.TaskExecution): void {
-    for (const [projectDir, serving] of this.serving) {
-      if (serving === execution) this.serving.delete(projectDir);
-    }
+    this.serving.end(execution);
   }
 
   dispose(): void {
-    for (const serving of this.serving.values()) serving.terminate();
+    for (const serving of this.serving.handles()) serving.terminate();
     for (const disposable of this.disposables) disposable.dispose();
   }
 }

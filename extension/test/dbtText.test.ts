@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   DBT_COMMANDS,
   DEFAULT_DOCS_PORT,
+  DocsServers,
   PROJECT_TASKS,
   RunLock,
   alreadyRunning,
@@ -99,6 +100,26 @@ test("waiting for the docs server ends with its first answer, when it stopped, o
   asked.length = 0;
   assert.equal(await waitUntil(answersAt(99), wait(2)), false);
   assert.equal(asked.length, 2);
+});
+
+test("a docs server that runs keeps the address it was started on, whatever the port setting says later", () => {
+  const first = { name: "first server" };
+  const other = { name: "another project's server" };
+  const servers = new DocsServers<{ name: string }>();
+  assert.equal(servers.urlOf("shop"), undefined);
+  assert.equal(servers.has("shop"), false);
+  servers.add("shop", first, "http://127.0.0.1:8580/");
+  servers.add("elsewhere", other, "http://127.0.0.1:8581/");
+  assert.equal(servers.has("shop"), true);
+  assert.equal(servers.urlOf("shop"), "http://127.0.0.1:8580/");
+  assert.deepEqual(servers.handles(), [first, other]);
+  // The end of one server leaves the other's address; the project is then free to start another.
+  servers.end(first);
+  assert.equal(servers.has("shop"), false);
+  assert.equal(servers.urlOf("shop"), undefined);
+  assert.equal(servers.urlOf("elsewhere"), "http://127.0.0.1:8581/");
+  servers.end(first);
+  assert.deepEqual(servers.handles(), [other]);
 });
 
 test("the dbt settings: a path only the user sets, and a list of arguments", () => {

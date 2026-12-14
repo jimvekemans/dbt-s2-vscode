@@ -70,6 +70,38 @@ export function docsServerEnded(url: string): string {
 
 export const DEFAULT_DOCS_PORT = 8580;
 
+/**
+ * The docs server each project folder has running in this window, with the address it was started on. That address is what
+ * *Open dbt Docs* shows while the server runs: `dbtS2.docs.port` may say another port by then, and nothing listens there.
+ */
+export class DocsServers<Handle> {
+  private readonly started = new Map<string, { handle: Handle; url: string }>();
+
+  has(project: string): boolean {
+    return this.started.has(project);
+  }
+
+  /** Where the project's server answers; undefined when none runs. */
+  urlOf(project: string): string | undefined {
+    return this.started.get(project)?.url;
+  }
+
+  add(project: string, handle: Handle, url: string): void {
+    this.started.set(project, { handle, url });
+  }
+
+  /** The server behind `handle` has ended. */
+  end(handle: Handle): void {
+    for (const [project, entry] of this.started) {
+      if (entry.handle === handle) this.started.delete(project);
+    }
+  }
+
+  handles(): Handle[] {
+    return [...this.started.values()].map((entry) => entry.handle);
+  }
+}
+
 /** `dbtS2.docs.port`: a whole number a program may listen on without rights of its own; anything else is the default. */
 export function readDocsPort(value: unknown): number {
   const usable = typeof value === "number" && Number.isInteger(value) && value >= 1024 && value <= 65535;

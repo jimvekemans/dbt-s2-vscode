@@ -12,7 +12,8 @@ import {
   noticeView,
   parseDocsMessage,
   saveRefusal,
-  savedNotWritten,
+  closingOfSave,
+  docsFileKind,
   uriBase,
   withoutConfirmation,
   type DocsGo,
@@ -41,11 +42,6 @@ interface Shown {
 }
 
 /** A model's SQL, or a properties file: the two kinds of file the tab follows. */
-function kindOf(file: string): "sql" | "properties" | undefined {
-  if (/\.sql$/i.test(file)) return "sql";
-  return /\.ya?ml$/i.test(file) ? "properties" : undefined;
-}
-
 const sameUri = (a: string, b: string): boolean => vscode.Uri.parse(a).toString() === vscode.Uri.parse(b).toString();
 
 /** The server has read the project, so a model can be asked for. */
@@ -77,10 +73,10 @@ export class DocsPanel implements vscode.WebviewViewProvider, vscode.Disposable 
       vscode.window.onDidChangeActiveTextEditor(() => this.schedule()),
       // In a properties file the tab follows the cursor: the entry it is in is the model.
       vscode.window.onDidChangeTextEditorSelection((event) => {
-        if (event.textEditor === vscode.window.activeTextEditor && kindOf(event.textEditor.document.uri.fsPath) === "properties") this.schedule();
+        if (event.textEditor === vscode.window.activeTextEditor && docsFileKind(event.textEditor.document.uri.fsPath) === "properties") this.schedule();
       }),
       vscode.workspace.onDidChangeTextDocument((event) => {
-        if (event.contentChanges.length > 0 && kindOf(event.document.uri.fsPath) === "properties" && this.concerns(event.document.uri.toString())) this.schedule();
+        if (event.contentChanges.length > 0 && docsFileKind(event.document.uri.fsPath) === "properties" && this.concerns(event.document.uri.toString())) this.schedule();
       }),
       vscode.workspace.onDidSaveTextDocument((document) => {
         if (this.concerns(document.uri.toString())) this.schedule();
@@ -214,7 +210,7 @@ export class DocsPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     const server = route?.server ?? this.projects.forUri(document.uri);
     if (!server) return none(this.projects.all().length === 0 ? "noProject" : "notAModel");
     if (route?.scratch) return none("scratch", { canConvert: (await vscode.commands.getCommands(true)).includes(CONVERT_COMMAND) });
-    const kind = kindOf(document.uri.fsPath);
+    const kind = docsFileKind(document.uri.fsPath);
     if (kind === undefined) return none("notAModel");
     if (!server.running) return none(server.state.kind === "starting" || server.state.kind === "downloading" ? "indexing" : "serverDown");
     if (!isIndexed(server)) return none("indexing");
@@ -308,17 +304,21 @@ export class DocsPanel implements vscode.WebviewViewProvider, vscode.Disposable 
     // A file that has unsaved changes stays as it is after the edit: the user's own work is not saved for them.
     const dirty = new Set(files.filter((file) => vscode.workspace.textDocuments.some((open) => open.isDirty && sameUri(open.uri.toString(), file.toString()))).map((file) => file.toString()));
     if (!(await vscode.workspace.applyEdit(edit))) return { ok: false, message: SAVE_NOT_APPLIED };
-    const unsaved: string[] = [];
+    const left = { open: [] as string[], failed: [] as string[] };
     for (const file of files) {
-      if (dirty.has(file.toString()) || !server.owns(file)) continue;
+      if (!server.owns(file)) continue;
+      if (dirty.has(file.toString())) {
+        left.open.push(uriBase(file.toString()));
+        continue;
+      }
       try {
         const document = await vscode.workspace.openTextDocument(file);
-        if (document.isDirty && !(await document.save())) unsaved.push(uriBase(file.toString()));
+        if (document.isDirty && !(await document.save())) left.failed.push(uriBase(file.toString()));
       } catch {
-        unsaved.push(uriBase(file.toString()));
+        left.failed.push(uriBase(file.toString()));
       }
     }
-    return { ok: true, message: unsaved.length === 0 ? change.message || SAVED : `${change.message} ${savedNotWritten(unsaved)}`.trim() };
+    return { ok: true, message: closingOfSave(change.message, left) };
   }
 
   dispose(): void {

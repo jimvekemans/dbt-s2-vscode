@@ -245,7 +245,25 @@ export const SAVE_NOT_APPLIED = "VS Code did not apply the edit. Nothing was sav
 export const saveUnknownColumn = (name: string): string => `${name} is not a column of this model any more. Nothing was saved.`;
 export const saveReadOnly = (name: string): string => `The description of ${name} is written with Jinja and cannot be saved from here. Nothing was saved.`;
 export const SAVE_MODEL_READ_ONLY = "The description of the model is written with Jinja and cannot be saved from here. Nothing was saved.";
+/** YAML of a dbt project that holds no entry of a model, by its name: the tab says such a file is no model, not where to put the cursor. */
+const NOT_PROPERTIES = new Set(["dbt_project", "profiles", "packages", "dependencies", "package-lock", "selectors", "dbt_s2"]);
+
+/** What the tab asks the server about a file: the model of a `.sql`, the entry at the cursor of a properties file, or nothing. */
+export function docsFileKind(file: string): "sql" | "properties" | undefined {
+  if (/\.sql$/i.test(file)) return "sql";
+  const yaml = /([^/\\]+)\.ya?ml$/i.exec(file);
+  return yaml && !NOT_PROPERTIES.has(yaml[1].toLowerCase()) ? "properties" : undefined;
+}
+
 export const savedNotWritten = (files: string[]): string => `${files.join(", ")} changed but could not be saved: save ${files.length === 1 ? "it" : "them"} yourself.`;
+export const savedLeftOpen = (files: string[]): string =>
+  `${files.join(", ")} had changes of your own, so ${files.length === 1 ? "it is" : "they are"} not saved: the descriptions are in the editor until you save ${files.length === 1 ? "it" : "them"}.`;
+
+/** What the tab says after a save: the server's sentence, then the files whose text changed in the editor and not on disk. */
+export function closingOfSave(message: string, left: { open: string[]; failed: string[] }): string {
+  const parts = [message.trim() || SAVED, left.open.length > 0 ? savedLeftOpen(left.open) : "", left.failed.length > 0 ? savedNotWritten(left.failed) : ""];
+  return parts.filter((part) => part !== "").join(" ");
+}
 
 /** Why the model on screen cannot take this save, or null. */
 export function saveRefusal(docs: ModelDocs, request: SaveRequest): string | null {

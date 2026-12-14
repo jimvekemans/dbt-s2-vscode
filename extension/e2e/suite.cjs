@@ -5,6 +5,7 @@ const vscode = require("vscode");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync, execSync } = require("node:child_process");
+const http = require("node:http");
 const cdp = require("./cdp.cjs");
 
 const OUT = process.env.E2E_OUT;
@@ -5075,6 +5076,1007 @@ async function styleChecks() {
   });
 }
 
+// ---- authoring: the Documentation tab, sources, Convert to dbt Model and the project commands (scenario authoring) ----
+// On a copy of style_vault, with a stand-in for dbt (scripts/e2e.sh) in E2E_STANDIN_DIR and dialogs in the DOM.
+
+/** Runs `fn(document)` (source text) in the Documentation tab's webview; undefined when it is not open. */
+async function inDocs(fn) {
+  for (const target of (await cdp.targets()).filter(cdp.isDbtS2View)) {
+    const answer = await cdp.evaluate(
+      (t) => t.id === target.id,
+      `(async () => {
+        const frame = document.getElementById('active-frame');
+        const doc = frame && frame.contentDocument;
+        if (!doc || !doc.querySelector('.docs')) return { found: false };
+        return { found: true, value: await (${fn})(doc) };
+      })()`,
+    );
+    if (answer?.found) return answer.value;
+  }
+  return undefined;
+}
+
+/** What the Documentation tab shows, as text: `textContent`, since a row below the fold has no `innerText`. */
+const docsState = () =>
+  inDocs(`(d) => ({
+    model: d.querySelector('.model-name')?.textContent.trim() ?? '',
+    counter: d.querySelector('.counter')?.textContent ?? '',
+    live: d.querySelector('.live')?.textContent ?? '',
+    notice: d.querySelector('.empty-text')?.textContent ?? '',
+    banners: [...d.querySelectorAll('.banner')].map((b) => b.textContent.trim()),
+    buttons: [...d.querySelectorAll('button')].map((b) => b.textContent.trim()).filter(Boolean),
+    fields: Object.fromEntries([...d.querySelectorAll('textarea')].map((t) => [t.getAttribute('aria-label'), t.value])),
+    states: Object.fromEntries([...d.querySelectorAll('.rows .row')].map((r) => [r.querySelector('.name')?.textContent, r.querySelector('.pill')?.textContent])),
+    filter: d.querySelector('input[type=search]')?.value ?? null,
+    shown: d.querySelector('.filter-count')?.textContent ?? '',
+    toggle: d.querySelector('button.chip')?.getAttribute('aria-pressed') ?? null,
+    entry: d.querySelector('.file-link')?.textContent ?? '',
+    bold: d.querySelectorAll('b, strong, em, i').length,
+  })`);
+
+const waitDocs = (test, what, timeoutMs = 20000) =>
+  waitFor(async () => {
+    const state = await docsState();
+    return state && test(state) ? state : undefined;
+  }, timeoutMs, what);
+
+/** The element with the focus in the tab, by its label: what a screen reader reads, and what Tab moves along. */
+const docsActive = () =>
+  inDocs("(d) => { const e = d.activeElement; return e && e !== d.body ? (e.getAttribute('aria-label') || e.textContent.trim() || e.className) : ''; }");
+
+const focusDocsTab = async () => {
+  await vscode.commands.executeCommand("dbtS2.docs.focus");
+  await sleep(400);
+};
+
+/** Puts the keyboard in a field of the tab. */
+async function docsFocusField(label) {
+  await focusDocsTab();
+  const focused = await inDocs(
+    `(d) => { const e = [...d.querySelectorAll('textarea, input')].find((f) => f.getAttribute('aria-label') === ${JSON.stringify(label)}); if (!e) return false; e.focus(); return d.activeElement === e; }`,
+  );
+  check(focused, `no field "${label}" to put the keyboard in`);
+}
+
+/** What a person does: the field, Ctrl+A, then the new text (or Backspace for none). */
+async function docsReplace(label, text) {
+  await docsFocusField(label);
+  await cdp.press("a", "KeyA", 65, CTRL);
+  if (text === "") await cdp.press("Backspace", "Backspace", 8);
+  else await cdp.type(text);
+  await waitFor(async () => (await docsState())?.fields[label] === text, 5000, `the field "${label}" to hold ${JSON.stringify(text)}`);
+}
+
+/** Ctrl+Enter in the field the keyboard is in: the tab saves what was typed. */
+const docsSaveKey = () => cdp.press("Enter", "Enter", 13, CTRL);
+
+/** The keyboard at the top of the tab, so that Tab reaches the first thing first: the page remembers where it was last. */
+async function docsFromTop() {
+  await focusDocsTab();
+  await inDocs("(d) => { d.body.tabIndex = -1; d.body.focus(); d.body.removeAttribute('tabindex'); return true; }");
+}
+
+/** Clicks the first button of the tab with this text. */
+const clickDocsButton = (label) =>
+  inDocs(`(d) => { const b = [...d.querySelectorAll('button')].find((e) => e.textContent.trim() === ${JSON.stringify(label)}); if (!b) return false; b.click(); return true; }`);
+
+/** Which webview is the Documentation tab. */
+async function docsTargetId() {
+  for (const target of (await cdp.targets()).filter(cdp.isDbtS2View)) {
+    const found = await cdp.evaluate((t) => t.id === target.id, "!!(document.getElementById('active-frame')?.contentDocument?.querySelector('.docs'))");
+    if (found) return target.id;
+  }
+  return undefined;
+}
+
+/** Title, rows (label, description, the heading above it, ticked) and input of the quick pick or input box that is open. */
+const quickInputShown = () =>
+  cdp.workbench(`(() => {
+    const widget = document.querySelector('.quick-input-widget');
+    if (!widget || widget.style.display === 'none') return undefined;
+    return {
+      title: (widget.querySelector('.quick-input-title')?.innerText || '').trim(),
+      input: widget.querySelector('.quick-input-box input')?.value ?? '',
+      message: (widget.querySelector('.quick-input-message')?.innerText || '').trim(),
+      rows: [...widget.querySelectorAll('.quick-input-list .monaco-list-row')].map((r) => ({
+        label: (r.querySelector('.label-name')?.innerText || '').trim(),
+        description: (r.querySelector('.label-description')?.innerText || '').trim(),
+        heading: (r.querySelector('.quick-input-list-separator')?.innerText || '').trim(),
+        ticked: r.getAttribute('aria-checked'),
+      })),
+    };
+  })()`);
+
+/** The box with this title; with `rows`, once it lists some (a pick draws its title first). */
+const waitQuickInput = (title, what, rows = false) =>
+  waitFor(async () => {
+    const shown = await quickInputShown();
+    return shown?.title === title && (!rows || shown.rows.length > 0) ? shown : undefined;
+  }, 20000, what ?? `the box "${title}"`);
+
+/** Every notification of the centre with its buttons. */
+async function notificationItems() {
+  await vscode.commands.executeCommand("notifications.showList");
+  await sleep(500);
+  const items = await cdp.workbench(
+    "[...document.querySelectorAll('.notifications-center .notification-list-item')].map((e) => ({ text: (e.querySelector('.notification-list-item-message') || e).innerText.trim(), buttons: [...e.querySelectorAll('.monaco-button')].map((b) => b.innerText.trim()) }))",
+  );
+  await vscode.commands.executeCommand("notifications.hideList");
+  return items ?? [];
+}
+
+const waitNotification = (test, what) =>
+  waitFor(async () => (await notificationItems()).find((item) => test(item.text)), 20000, what);
+
+/** The text of the modal question that is open: a message without detail has it in `.dialog-message-detail`. */
+async function questionShown() {
+  const dialog = await dialogShown();
+  return dialog && { text: oneSpace(dialog.detail || dialog.title), buttons: dialog.buttons };
+}
+
+const previewOpen = async () => /refactor preview/i.test((await bodyText()) ?? "");
+
+/** The Refactor Preview, in its groups, as text; once it names `title`. */
+async function previewGroupedBy(title) {
+  await waitFor(previewOpen, 30000, "the Refactor Preview");
+  await vscode.commands.executeCommand("refactorPreview.groupByType");
+  const shown = await waitFor(async () => {
+    const text = await bodyText();
+    return text?.includes(title) ? text : undefined;
+  }, 15000, `the preview to name "${title}"`);
+  await sleep(500);
+  return shown;
+}
+
+/** An untitled SQL editor with a text, shown in front. */
+async function scratchSql(content) {
+  const doc = await vscode.workspace.openTextDocument({ language: "sql", content });
+  await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
+  await waitFor(() => api.projects.routeFor(doc)?.scratch, 15000, "the editor to be scratch SQL of the project");
+  return doc;
+}
+
+/** Closes an untitled editor without saving it. */
+async function dropScratch(doc) {
+  await vscode.window.showTextDocument(doc, { preview: false });
+  await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+}
+
+/** The labels of the editor's context menu at a point of the text area, not on a lens. */
+async function editorMenuLabels() {
+  await focusEditor();
+  const point = await cdp.workbench(`(() => {
+    const lines = document.querySelector('.editor-group-container.active .monaco-editor .view-lines');
+    const line = lines && lines.querySelector('.view-line');
+    if (!line) return undefined;
+    const area = lines.getBoundingClientRect();
+    const first = line.getBoundingClientRect();
+    return { x: area.x + area.width * 0.75, y: first.y + first.height / 2 };
+  })()`);
+  check(point, "no text area in the editor in front");
+  return cdp.contextMenu(point.x, point.y);
+}
+
+async function authoringChecks() {
+  const MODEL = "models/marts/customer_orders.sql";
+  const YML = "models/marts/customer_orders.yml";
+  const SOURCES = "models/sources.yml";
+  const STG_PAYMENTS = "models/staging/stg_payments.sql";
+  const RAW_READS = "models/marts/raw_reads.sql";
+  const LEDGER = "models/marts/ledger_reads.sql";
+  const HAND = "models/marts/hand_orders.sql";
+  const WIDE = "models/marts/wide_orders.sql";
+  const COLUMNS = ["customer_id", "customer_name", "order_count", "first_order_date", "segment", "loaded_at"];
+  const here = (name) => path.join(root(), name);
+  const read = (name) => fs.readFileSync(here(name), "utf8");
+  const models = () => server()?.status?.models;
+  const ready = (count) => waitFor(() => (phase() === "ready" && models() === count ? true : undefined), 90000, `${count} models read`);
+  const docOf = (name) => vscode.workspace.textDocuments.find((d) => d.uri.fsPath === here(name));
+  const originalSources = read(SOURCES);
+  const originalProject = read("dbt_project.yml");
+  const folderUri = () => server().folder.uri;
+  const dbtConfig = () => vscode.workspace.getConfiguration("dbtS2", folderUri());
+  /** The properties file as the Documentation tab writes it for customer_orders. */
+  const ymlOf = (modelDescription, described = {}) =>
+    `version: 2\n\nmodels:\n  - name: customer_orders\n    description: ${modelDescription}\n    columns:\n${COLUMNS.map((name) => `      - name: ${name}\n        description: ${described[name] ?? '""'}\n`).join("")}`;
+  /** `Wrote 2 descriptions to models/marts/customer_orders.yml.` in the shape of the golden's sentences. */
+  const wrote = (count) => {
+    const [one, many] = changesGolden("describe", 1).split("\n");
+    return (count === 1 ? one : many)
+      .replace(/\d+ descriptions?/, `${count} ${count === 1 ? "description" : "descriptions"}`)
+      .replace(/ to .*\.$/, ` to ${YML}.`);
+  };
+  /** The sentences of Convert to dbt Model that refuse, from the golden. */
+  const refusals = changesGolden("convert to model", 2).split("\n");
+  /** What the properties file holds once step 5 has written it. */
+  let afterFive;
+  const noticeText = {
+    notAModel: "This file is not a model. Open a model, or the properties file of one, to see its documentation.",
+    notAnEntry: "The cursor is not in the entry of a model. Put it in one to see its documentation.",
+    scratch: "This SQL is not a model of the project, so there is nothing to document yet.",
+  };
+  const docsShot = async (name) => {
+    await vscode.commands.executeCommand("workbench.action.toggleMaximizedPanel");
+    await sleep(900);
+    const taken = shot(name);
+    await vscode.commands.executeCommand("workbench.action.toggleMaximizedPanel");
+    await sleep(500);
+    return taken;
+  };
+  const showDocsOf = async (file, expect) => {
+    await open(file);
+    await vscode.commands.executeCommand("dbtS2.showDocs");
+    return waitDocs(expect, `the Documentation tab to follow ${file}`);
+  };
+
+  await step("authoring 1: Copy Model Name puts customer_orders on the clipboard, and nothing on a macro", async () => {
+    await open(MODEL);
+    await vscode.env.clipboard.writeText("e2e: nothing copied yet");
+    await clearNotifications();
+    await vscode.commands.executeCommand("dbtS2.copyModelName", fileUri(MODEL));
+    const copied = await vscode.env.clipboard.readText();
+    check(copied === "customer_orders", `the clipboard holds "${copied}"`);
+    await waitFor(async () => (/Copied customer_orders/.test((await cdp.workbench("document.querySelector('.statusbar').innerText")) ?? "") ? true : undefined), 3000, "the status bar to say Copied customer_orders");
+    const bar = shot("authoring 1 copied the model name");
+    // A macro is no model, snapshot or seed: the clipboard is left alone, and a sentence says why.
+    await open("macros/upper_status.sql");
+    await vscode.commands.executeCommand("dbtS2.copyModelName", fileUri("macros/upper_status.sql"));
+    check((await vscode.env.clipboard.readText()) === "customer_orders", "the clipboard changed on a macro");
+    const said = await waitNotification((text) => text === "dbt S2: Copy Model Name works on a model, snapshot or seed of the project.", "the sentence for a macro");
+    await clearNotifications();
+    return { copied, said: said.text, shot: bar };
+  });
+
+  await step("authoring 2: the Documentation tab on customer_orders: 0 of 6 columns described, a new file, and the Tab order", async () => {
+    const state = await showDocsOf(MODEL, (s) => s.model === "customer_orders" && s.counter !== "");
+    check(state.counter === "0 of 6 columns described", `the counter reads "${state.counter}"`);
+    check(state.banners.includes("Will be written to models/marts/customer_orders.yml, a new file"), `banners ${JSON.stringify(state.banners)}`);
+    check(JSON.stringify(Object.keys(state.fields)) === JSON.stringify(["Model description", ...COLUMNS.map((name) => `Description of ${name}`)]), `fields ${JSON.stringify(Object.keys(state.fields))}`);
+    check(Object.values(state.states).every((each) => each === "not in YAML"), `states ${JSON.stringify(state.states)}`);
+    // Tab from the top: the link to the model, its description, then each column's description. A model of six columns has
+    // no filter and no toggle (they come with more than twelve; the next steps look at them).
+    await docsFromTop();
+    const order = [];
+    for (let at = 0; at < 8; at++) {
+      await cdp.press("Tab", "Tab", 9);
+      await sleep(100);
+      order.push(await docsActive());
+    }
+    const expected = ["customer_orders", "Model description", ...COLUMNS.map((name) => `Description of ${name}`)];
+    check(JSON.stringify(order) === JSON.stringify(expected), `Tab moved through ${JSON.stringify(order)}, expected ${JSON.stringify(expected)}`);
+    return { counter: state.counter, banners: state.banners, order, shot: await docsShot("authoring 2 the Documentation tab on customer_orders") };
+  });
+
+  await step("authoring 3: a model description and one column description, Ctrl+Enter writes the properties file, saved", async () => {
+    check(!fs.existsSync(here(YML)), `${YML} exists before anything was written`);
+    await docsReplace("Model description", "One row per customer with orders");
+    await docsReplace("Description of customer_name", "Name of the customer");
+    const typed = await docsState();
+    check(typed.buttons.includes("Save 2 descriptions") && typed.buttons.includes("Discard"), `buttons ${JSON.stringify(typed.buttons)}`);
+    check(typed.counter === "1 of 6 columns described", `the counter reads "${typed.counter}" with a description typed`);
+    check(!fs.existsSync(here(YML)), "the file was written before the save");
+    await docsSaveKey();
+    const state = await waitDocs((s) => s.live === wrote(2) && s.entry === YML, `the tab to say "${wrote(2)}" and to show the file`);
+    check(fs.existsSync(here(YML)), `${YML} is not on disk`);
+    check(read(YML) === ymlOf("One row per customer with orders", { customer_name: "Name of the customer" }), `the file reads\n${read(YML)}`);
+    const doc = docOf(YML);
+    check(!doc || !doc.isDirty, "the file is open with unsaved changes: the tab did not save it");
+    check(state.counter === "1 of 6 columns described" && state.entry === YML, `counter "${state.counter}", file "${state.entry}"`);
+    check(!state.banners.some((text) => text.startsWith("Will be written")), `banners ${JSON.stringify(state.banners)}`);
+    check(state.states.customer_name === "described" && state.states.customer_id === "listed", `states ${JSON.stringify(state.states)}`);
+    check(!state.buttons.includes("Discard"), "a draft is left after the save");
+    return { live: state.live, file: read(YML).split("\n").length, shot: await docsShot("authoring 3 two descriptions written") };
+  });
+
+  await step("authoring 4: one description changed and one cleared: the other lines of the file are byte for byte the same", async () => {
+    const before = read(YML);
+    await docsReplace("Model description", "One row per customer, with at least one order");
+    await docsReplace("Description of customer_name", "");
+    await docsSaveKey();
+    await waitDocs((s) => s.live === wrote(2), `the tab to say "${wrote(2)}"`);
+    const after = read(YML);
+    check(after === ymlOf("One row per customer, with at least one order"), `the file reads\n${after}`);
+    const was = before.split("\n");
+    const is = after.split("\n");
+    const differing = was.flatMap((line, at) => (line === is[at] ? [] : [`${at + 1}: ${line} -> ${is[at]}`]));
+    check(was.length === is.length && differing.length === 2, `lines that differ: ${JSON.stringify(differing)}`);
+    const state = await docsState();
+    check(state.counter === "0 of 6 columns described" && state.states.customer_name === "listed", `counter "${state.counter}", states ${JSON.stringify(state.states)}`);
+    return { differing };
+  });
+
+  await step("authoring 5: two lines become a |- block, and <b>bold</b> and **stars** stays the text it is", async () => {
+    const before = read(YML);
+    const html = "<b>bold</b> and **stars**";
+    await docsReplace("Description of order_count", "Orders placed\nin the last year");
+    await docsReplace("Description of segment", html);
+    await docsSaveKey();
+    await waitDocs((s) => s.live === wrote(2), `the tab to say "${wrote(2)}"`);
+    const after = read(YML);
+    afterFive = after;
+    const block = "      - name: order_count\n        description: |-\n          Orders placed\n          in the last year\n";
+    check(after.includes(block), `no |- block in\n${after}`);
+    const line = after.split("\n").find((each) => each.startsWith("        description:") && each.includes("stars"));
+    const value = line?.slice("        description: ".length).replace(/^"(.*)"$/, "$1");
+    check(value === html, `the YAML holds ${JSON.stringify(line)}`);
+    check(after === ymlOf("One row per customer, with at least one order", { order_count: "|-\n          Orders placed\n          in the last year", segment: line.slice("        description: ".length) }), `the file reads\n${after}`);
+    // Every line of the file as it was stands in it still, but the two descriptions that were written.
+    const left = before.split("\n").filter((each) => !/^        description: ""$/.test(each));
+    check(left.every((each) => after.split("\n").includes(each)), "a line that was not touched is gone");
+    // The tab shows the text as typed: plain text in a field, never markup.
+    const state = await waitDocs((s) => s.fields["Description of segment"] === html, "the field to hold the text");
+    check(state.fields["Description of order_count"] === "Orders placed\nin the last year", `order_count shows ${JSON.stringify(state.fields["Description of order_count"])}`);
+    check(state.bold === 0, `${state.bold} bold or emphasised elements in the tab`);
+    return { block: true, line, shot: await docsShot("authoring 5 a block and text that looks like markup") };
+  });
+
+  await step("authoring 6: in the properties file the tab follows the cursor; elsewhere it says why there is no model", async () => {
+    const ed = await open(YML);
+    await focusEditor();
+    await vscode.commands.executeCommand("dbtS2.showDocs");
+    const lines = ed.document.getText().split("\n");
+    const inside = lines.findIndex((line) => line.includes("name: order_count"));
+    ed.selection = new vscode.Selection(inside, 8, inside, 8);
+    const entry = await waitDocs((s) => s.model === "customer_orders" && s.counter === "2 of 6 columns described", "the tab to show the entry the cursor is in");
+    ed.selection = new vscode.Selection(0, 0, 0, 0);
+    const outside = await waitDocs((s) => s.notice !== "", "the tab to say that the cursor is in no entry");
+    check(outside.notice === noticeText.notAnEntry, `outside an entry: "${outside.notice}"`);
+    await open("macros/upper_status.sql");
+    const macro = await waitDocs((s) => s.notice !== "" && s.notice !== noticeText.notAnEntry, "the tab to follow the macro");
+    check(macro.notice === noticeText.notAModel, `on a macro: "${macro.notice}"`);
+    check(macro.buttons.includes("Go to File…"), `buttons ${JSON.stringify(macro.buttons)}`);
+    // dbt_project.yml is YAML and no properties file: the tab says it is no model, not where to put the cursor.
+    const back = await open(YML);
+    back.selection = new vscode.Selection(0, 0, 0, 0);
+    await waitDocs((s) => s.notice === noticeText.notAnEntry, "the tab to follow the properties file again");
+    await open("dbt_project.yml");
+    const project = await waitDocs((s) => s.notice === noticeText.notAModel, "the tab to follow dbt_project.yml");
+    return { entry: entry.counter, outside: outside.notice, macro: macro.notice, project: project.notice, shot: await docsShot("authoring 6 dbt_project.yml in the Documentation tab") };
+  });
+
+  await step("authoring 7: Discard drops a draft, and a draft typed on one model is there when you come back to it", async () => {
+    await showDocsOf(MODEL, (s) => s.model === "customer_orders");
+    await docsReplace("Description of loaded_at", "When the row was loaded");
+    const typed = await docsState();
+    check(typed.buttons.includes("Discard") && typed.buttons.includes("Save 1 description"), `buttons ${JSON.stringify(typed.buttons)}`);
+    check(await clickDocsButton("Discard"), "no Discard button");
+    const dropped = await waitDocs((s) => s.fields["Description of loaded_at"] === "", "the draft to go");
+    check(!dropped.buttons.includes("Discard") && !dropped.buttons.some((text) => text.startsWith("Save ")), `buttons ${JSON.stringify(dropped.buttons)}`);
+    check(read(YML) === afterFive, "Discard wrote something");
+    // A draft stays with its model: the other model has its own, and this one is there on the way back.
+    await docsReplace("Description of loaded_at", "When the row was loaded");
+    await showDocsOf("models/staging/stg_orders.sql", (s) => s.model === "stg_orders");
+    const other = await docsState();
+    check(other.fields["Description of status"] === "" && !other.buttons.includes("Discard"), `stg_orders shows ${JSON.stringify(other.buttons)}`);
+    const back = await showDocsOf(MODEL, (s) => s.model === "customer_orders" && s.fields["Description of loaded_at"] === "When the row was loaded");
+    check(back.buttons.includes("Discard") && back.buttons.includes("Save 1 description"), `buttons ${JSON.stringify(back.buttons)}`);
+    check(await clickDocsButton("Discard"), "no Discard button");
+    await waitDocs((s) => s.fields["Description of loaded_at"] === "", "the draft to go");
+    return { before: typed.buttons, after: back.buttons };
+  });
+
+  await step("authoring 8: a properties file that is open with changes of your own gets the description, and is not saved for you", async () => {
+    const ed = await open(YML);
+    const onDisk = read(YML);
+    await vscode.commands.executeCommand("dbtS2.showDocs");
+    const inside = ed.document.getText().split("\n").findIndex((line) => line.includes("name: order_count"));
+    ed.selection = new vscode.Selection(inside, 8, inside, 8);
+    await waitDocs((s) => s.model === "customer_orders", "the tab to show the entry the cursor is in");
+    await ed.edit((edit) => edit.insert(new vscode.Position(ed.document.lineCount, 0), "# mine\n"));
+    check(ed.document.isDirty, "the file is not dirty after the edit of your own");
+    try {
+      await docsReplace("Description of loaded_at", "When the row was loaded");
+      await docsSaveKey();
+      const state = await waitDocs((s) => s.live.startsWith(wrote(1)), `the tab to say "${wrote(1)}"`);
+      const text = ed.document.getText();
+      check(text.includes("When the row was loaded") && text.includes("# mine\n"), `the editor holds\n${text}`);
+      check(ed.document.isDirty, "the file was saved over your own changes");
+      check(read(YML) === onDisk, "the file on disk changed: your own, unsaved changes were saved for you");
+      check(state.live.includes("customer_orders.yml had changes of your own, so it is not saved"), `the tab does not say the file is left unsaved: ${state.live}`);
+      return { live: state.live, shot: await docsShot("authoring 8 the tab after a save into a file with changes of your own") };
+    } finally {
+      await vscode.window.showTextDocument(ed.document, { viewColumn: vscode.ViewColumn.One, preview: false });
+      await focusEditor();
+      await vscode.commands.executeCommand("workbench.action.files.revert");
+      await waitFor(() => (ed.document.getText() === onDisk ? true : undefined), 10000, "the file to be as it is on disk");
+      await waitDocs((s) => s.fields["Description of loaded_at"] === "", "the tab to follow the file back");
+    }
+  });
+
+  await step("authoring 9: a model of more than twelve columns has a filter and a toggle, in the Tab order", async () => {
+    const lines = Array.from({ length: 14 }, (_, n) => `    ${n + 1} as c${String(n + 1).padStart(2, "0")}`);
+    fs.writeFileSync(here(WIDE), `select\n${lines.join(",\n")}\n`);
+    await ready(7);
+    try {
+      const state = await showDocsOf(WIDE, (s) => s.model === "wide_orders" && s.counter !== "");
+      check(state.counter === "0 of 14 columns described", `the counter reads "${state.counter}"`);
+      await docsFromTop();
+      const order = [];
+      for (let at = 0; at < 5; at++) {
+        await cdp.press("Tab", "Tab", 9);
+        await sleep(100);
+        order.push(await docsActive());
+      }
+      const expected = ["wide_orders", "Model description", "Filter columns", "Not described only", "Description of c01"];
+      check(JSON.stringify(order) === JSON.stringify(expected), `Tab moved through ${JSON.stringify(order)}`);
+      await docsFocusField("Filter columns");
+      await cdp.type("c1");
+      const filtered = await waitDocs((s) => s.shown === "5 of 14 columns shown", "the filter to count 5 of 14");
+      check(await inDocs("(d) => { d.querySelector('button.chip').click(); return true; }"), "no toggle");
+      const toggled = await waitDocs((s) => s.toggle === "true", "the toggle to be pressed");
+      return { order, filter: filtered.shown, toggle: toggled.toggle, shot: await docsShot("authoring 9 filter and toggle on a wide model") };
+    } finally {
+      await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+      fs.rmSync(here(WIDE), { force: true });
+      await ready(6);
+    }
+  });
+
+  await step("authoring 10: the Documentation tab's content security policy holds", async () => {
+    const id = await docsTargetId();
+    check(id, "no Documentation webview");
+    const msgs = (await cdp.messages((t) => t.id === id)) ?? [];
+    const csp = msgs.filter((m) => /Content Security Policy|Refused to/i.test(m));
+    const errors = msgs.filter((m) => /^(error|exception)/.test(m));
+    fs.writeFileSync(path.join(OUT, "docs-console.txt"), msgs.join("\n"));
+    check(csp.length === 0, `CSP violations: ${csp.slice(0, 3).join(" / ")}`);
+    // The policy is there, and it is a closed one: a script that the page did not carry does not run.
+    const policy = await inDocs("(d) => d.querySelector('meta[http-equiv=\"Content-Security-Policy\"]')?.content ?? ''");
+    check(/default-src 'none'/.test(policy) && /script-src 'nonce-/.test(policy), `policy "${policy}"`);
+    check(!/unsafe-inline|unsafe-eval|\*/.test(policy.replace(/https:\/\/\*\.vscode-cdn\.net/g, "")), `policy "${policy}" allows more than the page needs`);
+    const ran = await inDocs(`(d) => {
+      const window = d.defaultView;
+      const script = d.createElement('script');
+      script.textContent = 'window.__injected = true';
+      d.head.appendChild(script);
+      let evaluated = false;
+      try { evaluated = window.eval('1 + 1') === 2; } catch {}
+      return { inline: window.__injected === true, evaluated };
+    }`);
+    check(ran && ran.inline === false && ran.evaluated === false, `the page ran what it did not carry: ${JSON.stringify(ran)}`);
+    // The reading of the console is no blind one: it sees the policy refuse the script that was just tried.
+    const refused = ((await cdp.messages((t) => t.id === id)) ?? []).filter((m) => /Content Security Policy|Refused to/i.test(m));
+    check(refused.length > 0, "the console of the tab shows no refusal for the script the probe injected: the check above reads nothing");
+    return { consoleMessages: msgs.length, errors: errors.slice(0, 5), policy, refusedByProbe: refused.length };
+  });
+
+  await step("authoring 11: the editor's context menu offers the documentation for a .sql and a .yml of the project, and for no scratch SQL", async () => {
+    await open(MODEL);
+    const sql = await editorMenuLabels();
+    for (const label of ["Show Documentation", "Copy Model Name", "Convert to dbt Model"]) check(sql.includes(label), `${MODEL}: no "${label}" in ${JSON.stringify(sql)}`);
+    await open(YML);
+    const yml = await editorMenuLabels();
+    check(yml.includes("Show Documentation"), `${YML}: no "Show Documentation" in ${JSON.stringify(yml)}`);
+    for (const label of ["Copy Model Name", "Convert to dbt Model", "Refactor File"]) check(!yml.includes(label), `${YML} offers "${label}"`);
+    const doc = await scratchSql("select order_id from raw_shop.orders where amount > 0;");
+    try {
+      const scratch = await editorMenuLabels();
+      check(scratch.includes("Convert to dbt Model"), `scratch SQL: no "Convert to dbt Model" in ${JSON.stringify(scratch)}`);
+      for (const label of ["Show Documentation", "Copy Model Name", "Refactor File"]) check(!scratch.includes(label), `scratch SQL offers "${label}"`);
+      // The tab follows: scratch SQL has no model to document, and offers the way to make one.
+      await vscode.commands.executeCommand("dbtS2.showDocs");
+      const notice = await waitDocs((s) => s.notice === noticeText.scratch, "the tab to say that scratch SQL is no model");
+      check(notice.buttons.includes("Convert to dbt Model"), `buttons ${JSON.stringify(notice.buttons)}`);
+      return { sql, yml, scratch, shot: await docsShot("authoring 11 scratch SQL in the Documentation tab") };
+    } finally {
+      await dropScratch(doc);
+      await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+      fs.rmSync(here(YML), { force: true });
+    }
+  });
+
+  await step("authoring 12: a source() that nothing declares: the project cannot be read, Add Missing Sources lists it, and declaring it reads the project again", async () => {
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    const uri = fileUri(STG_PAYMENTS);
+    fs.writeFileSync(here(STG_PAYMENTS), "select payment_id, order_id, amount\nfrom {{ source('shop', 'payments') }}\n");
+    await open(STG_PAYMENTS);
+    await waitFor(() => (phase() === "stale" ? true : undefined), 60000, "the project to be out of date");
+    const status = await waitFor(async () => {
+      const text = await statusBarText();
+      return /out of date/.test(text) ? text : undefined;
+    }, 10000, "the status bar to say out of date");
+    const problem = await waitFor(
+      () => vscode.languages.getDiagnostics(uri).find((d) => d.message.startsWith("Source 'shop.payments' not found in project.")),
+      20000,
+      "the problem on the source call",
+    );
+    void vscode.commands.executeCommand("dbtS2.addMissingSources");
+    const pick = await waitQuickInput("dbt S2: add missing sources to style_vault", "the pick of the missing sources", true);
+    check(pick.rows.length === 1, `rows ${JSON.stringify(pick.rows)}`);
+    const [row] = pick.rows;
+    check(row.label === "shop.payments" && row.description === "read by stg_payments.sql:2" && row.ticked === "true", `row ${JSON.stringify(row)}`);
+    check(row.heading === "source() calls that no file declares", `heading "${row.heading}"`);
+    const pickShot = shot("authoring 12 the missing sources");
+    await cdp.press("Enter", "Enter", 13);
+    const title = changesGolden("declare sources", 0).replace("raw.invoices", "shop.payments");
+    const preview = await previewGroupedBy(title);
+    const previewShot = shot("authoring 12 the preview of the declaration");
+    check(!read(SOURCES).includes("payments"), "sources.yml was written before Apply");
+    await clearNotifications();
+    await vscode.commands.executeCommand("refactorPreview.apply");
+    await ready(7);
+    check(read(SOURCES) === `${originalSources}      - name: payments\n`, `sources.yml reads\n${read(SOURCES)}`);
+    check(!docOf(SOURCES)?.isDirty, "sources.yml is left with unsaved changes");
+    const said = await waitNotification((text) => text === "Declared shop.payments in models/sources.yml.", "the closing message");
+    return { status, problem: problem.message, previewHasTitle: preview.includes(title), said: said.text, pickShot, previewShot };
+  });
+
+  await step("authoring 13: a table written by hand: the warning, Wrap in source(), Add Missing Sources, and Use source() in 1 model", async () => {
+    const uri = fileUri(RAW_READS);
+    const written = "select r.refund_id, o.order_id, o.amount\nfrom raw_shop.refunds r\njoin raw_shop.orders o on o.order_id = r.order_id\n";
+    fs.writeFileSync(here(RAW_READS), written);
+    await ready(8);
+    const ed = await open(RAW_READS);
+    const warning = await waitFor(() => vscode.languages.getDiagnostics(uri).find((d) => codeOf(d) === "not-a-source"), 30000, "the not-a-source warning");
+    check(warning.severity === vscode.DiagnosticSeverity.Warning, `severity ${warning.severity}`);
+    check(
+      warning.message === "`raw_shop.orders` is a source table of this project. Read it through `{{ source('shop', 'orders') }}`, or dbt does not know this model reads it.",
+      `the warning reads "${warning.message}"`,
+    );
+    check(ed.document.getText(warning.range) === "raw_shop.orders", `the warning is on "${ed.document.getText(warning.range)}"`);
+    // A request made while the file is read again can be answered with nothing: asked until it is answered.
+    const ask = async () => {
+      const found = await vscode.commands.executeCommand("vscode.executeCodeActionProvider", uri, warning.range).then((list) => list, () => []);
+      return found.length > 0 ? found : undefined;
+    };
+    const actions = (await waitFor(ask, 15000, "the code actions on the warning").catch(() => [])) ?? [];
+    const wrap = actions.find((a) => a.title === "Wrap in source()");
+    check(wrap, `actions ${JSON.stringify(actions.map((a) => a.title))}`);
+    const wrapped = [...wrap.edit.entries()].flatMap(([, edits]) => edits.map((edit) => edit.newText));
+    check(JSON.stringify(wrapped) === JSON.stringify(["{{ source('shop', 'orders') }}"]), `the fix writes ${JSON.stringify(wrapped)}`);
+    // What the model compiles to now, to be compared with what it compiles to once it calls source().
+    await vscode.commands.executeCommand("dbtS2.openCompiledSql");
+    const compiled = await waitFor(
+      () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "dbt-s2-compiled" && d.getText().includes("refund_id")),
+      15000,
+      "the compiled SQL",
+    );
+    const query = (text) => text.replaceAll("`", "").replace(/\s+/g, " ").trim();
+    const queryBefore = query(compiled.getText());
+    check(queryBefore === "select r.refund_id, o.order_id, o.amount from raw_shop.refunds r join raw_shop.orders o on o.order_id = r.order_id", `compiled before: ${queryBefore}`);
+    await vscode.window.showTextDocument(ed.document, vscode.ViewColumn.One);
+
+    void vscode.commands.executeCommand("dbtS2.addMissingSources");
+    const pick = await waitQuickInput("dbt S2: add missing sources to style_vault", "the pick of the missing sources", true);
+    check(pick.rows.length === 1, `rows ${JSON.stringify(pick.rows)}`);
+    const [row] = pick.rows;
+    check(row.label === "raw_shop.refunds" && row.description === "read by raw_reads.sql:2" && row.ticked === "true", `row ${JSON.stringify(row)}`);
+    check(row.heading === "Tables written by hand", `heading "${row.heading}"`);
+    await cdp.press("Enter", "Enter", 13);
+    const named = await waitQuickInput("dbt S2: name of the source", "the question for the source's name");
+    check(named.input === "shop", `the name is prefilled "${named.input}"`);
+    const nameShot = shot("authoring 13 the name of the source");
+    await cdp.press("Enter", "Enter", 13);
+    await previewGroupedBy(changesGolden("declare sources", 0).replace("raw.invoices", "shop.refunds"));
+    await clearNotifications();
+    await vscode.commands.executeCommand("refactorPreview.apply");
+    await waitFor(() => read(SOURCES) === `${originalSources}      - name: payments\n      - name: refunds\n`, 20000, "sources.yml to hold refunds");
+    check(!docOf(SOURCES)?.isDirty, "sources.yml is left with unsaved changes");
+    const declared = await waitNotification((text) => text === "Declared shop.refunds in models/sources.yml.", "the closing message");
+    check(declared.buttons.includes("Use source() in 1 model"), `buttons ${JSON.stringify(declared.buttons)}`);
+
+    check(await clickNotificationButton("Use source() in 1 model"), "no Use source() in 1 model button");
+    const group = await previewGroupedBy("Write ref() and source() in 1 model");
+    check(group.includes("Write 2 tables of models/marts/raw_reads.sql as source()"), "the preview does not name the two tables");
+    const previewShot = shot("authoring 13 the preview of source() in raw_reads");
+    await clearNotifications();
+    await vscode.commands.executeCommand("refactorPreview.apply");
+    const expected = "select r.refund_id, o.order_id, o.amount\nfrom {{ source('shop', 'refunds') }} r\njoin {{ source('shop', 'orders') }} o on o.order_id = r.order_id\n";
+    await waitFor(() => ed.document.getText() === expected, 20000, "the editor to hold source() calls");
+    const wroteMessage = await waitNotification((text) => text === "Wrote 2 places as ref() or source() in 1 model.", "the message of the conversion");
+    // The same query: the compiled SQL differs in the quoting of the names and in nothing else.
+    await waitFor(() => query(compiled.getText()) !== "" && compiled.getText().includes("`raw_shop`"), 20000, "the compiled SQL to follow the conversion");
+    check(query(compiled.getText()) === queryBefore, `compiled after: ${query(compiled.getText())}`);
+    await ed.document.save();
+    await ready(8);
+    await vscode.commands.executeCommand("workbench.action.closeEditorsInOtherGroups");
+    // Nothing is missing now.
+    await clearNotifications();
+    await vscode.commands.executeCommand("dbtS2.addMissingSources");
+    const none = await waitNotification((text) => text === "No source is missing in style_vault.", "the sentence that no source is missing");
+    return { warning: warning.message, said: wroteMessage.text, none: none.text, compiled: queryBefore, nameShot, previewShot };
+  });
+
+  await step("authoring 14: the light bulb on a table that nothing declares offers Add as a source, and a hostile argument is never used", async () => {
+    const uri = fileUri(LEDGER);
+    fs.writeFileSync(here(LEDGER), "select entry_id, amount\nfrom other_db.ledger\n");
+    await ready(9);
+    const ed = await open(LEDGER);
+    const hint = await waitFor(() => vscode.languages.getDiagnostics(uri).find((d) => codeOf(d) === "unknown-table"), 30000, "the unknown-table hint");
+    check(hint.severity === vscode.DiagnosticSeverity.Hint, `severity ${hint.severity}`);
+    check(ed.document.getText(hint.range) === "other_db.ledger", `the hint is on "${ed.document.getText(hint.range)}"`);
+    const actions = await vscode.commands.executeCommand("vscode.executeCodeActionProvider", uri, hint.range);
+    const title = changesGolden("declare sources", 7).replace("raw_vault.invoices", "other_db.ledger");
+    const add = actions.find((a) => a.title === title);
+    check(add, `actions ${JSON.stringify(actions.map((a) => a.title))}`);
+    check(add.command?.command === "dbtS2.addSource" && JSON.stringify(add.command.arguments) === JSON.stringify(["other_db.ledger"]), `the action runs ${JSON.stringify(add.command)}`);
+    // The light bulb's own argument goes to the question of the source's name; nothing is written.
+    void vscode.commands.executeCommand(add.command.command, ...add.command.arguments);
+    const named = await waitQuickInput("dbt S2: name of the source", "the question for the source's name");
+    await escape();
+    await waitFor(async () => !(await quickInputShown()), 5000, "the box to close");
+    // An argument that is no database.table of plain names is not used: the command asks which table.
+    const before = read(SOURCES);
+    const hostile = ["a.b; drop", "x".repeat(5000), "a.b\nc.d"];
+    for (const argument of hostile) {
+      const done = vscode.commands.executeCommand("dbtS2.addSource", argument);
+      const pick = await waitQuickInput("dbt S2: add a source", `the pick that asks which table, for ${JSON.stringify(argument.slice(0, 20))}`, true);
+      check(pick.rows.some((r) => r.label === "other_db.ledger") && pick.rows.some((r) => r.label === "Type a table…"), `rows ${JSON.stringify(pick.rows)}`);
+      await escape();
+      await done;
+      await waitFor(async () => !(await quickInputShown()), 5000, "the box to close");
+    }
+    check(read(SOURCES) === before, "sources.yml changed");
+    check(!(await previewOpen()), "a preview is open after the hostile arguments");
+    return { title, named: named.message, hostile: hostile.map((a) => a.length) };
+  });
+
+  await step("authoring 15: Convert to dbt Model on a model, on scratch SQL, and where it refuses", async () => {
+    // A model that reads a source table by its name: the preview, then the call.
+    fs.writeFileSync(here(HAND), "select order_id\nfrom raw_shop.orders\nwhere amount > 0\n");
+    await ready(10);
+    const ed = await open(HAND);
+    await clearNotifications();
+    void vscode.commands.executeCommand("dbtS2.convertToModel", fileUri(HAND));
+    await previewGroupedBy("Write 1 table of models/marts/hand_orders.sql as source()");
+    await vscode.commands.executeCommand("refactorPreview.apply");
+    await waitFor(() => ed.document.getText() === "select order_id\nfrom {{ source('shop', 'orders') }}\nwhere amount > 0\n", 20000, "the editor to hold the source() call");
+    const wroteOne = await waitNotification((text) => text === "Wrote 1 table as source().", "the message of the conversion");
+    await ed.document.save();
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    fs.rmSync(here(HAND));
+    await ready(9);
+
+    // Scratch SQL: the model's text is written where the dialog says, with the call and without the closing `;`.
+    const created = "models/marts/paid_orders.sql";
+    const doc = await scratchSql("select order_id from raw_shop.orders where amount > 0;");
+    await clearNotifications();
+    void vscode.commands.executeCommand("dbtS2.convertToModel");
+    const dialog = await waitQuickInput("dbt S2: save the model as", "the dialog for the model's file");
+    check(dialog.input === here("models/new_model.sql"), `the dialog starts at "${dialog.input}"`);
+    const dialogShot = shot("authoring 15 the dialog for the model's file");
+    await cdp.press("a", "KeyA", 65, CTRL);
+    await cdp.type(here(created));
+    // Enter before the box holds the whole path saves under another name, or nothing: on a busy machine the keys arrive late.
+    await waitFor(async () => ((await quickInputShown())?.input === here(created) ? true : undefined), 10000, "the dialog to hold the typed path");
+    await cdp.press("Enter", "Enter", 13);
+    await waitFor(() => fs.existsSync(here(created)), 15000, `${created} to exist`);
+    const text = read(created);
+    check(text.includes("{{ source('shop', 'orders') }}") && !text.includes(";"), `${created} reads ${JSON.stringify(text)}`);
+    await waitFor(() => vscode.window.activeTextEditor?.document.uri.fsPath === here(created), 10000, `${created} to be open`);
+    const made = await waitNotification((text) => text.startsWith("Created paid_orders.sql."), "the message that the model was created");
+    await dropScratch(doc);
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    fs.rmSync(here(created));
+    await ready(9);
+
+    // What is not a model: refused, with the sentence of the golden.
+    const refused = [];
+    for (const [sql, sentence] of [
+      ["select order_id from raw_shop.orders; select 2 from raw_shop.orders", refusals[1]],
+      ["insert into raw_shop.orders select * from raw_shop.customers", refusals[2]],
+    ]) {
+      const bad = await scratchSql(sql);
+      await clearNotifications();
+      await vscode.commands.executeCommand("dbtS2.convertToModel");
+      const item = await waitNotification((message) => message === sentence, `"${sentence}"`);
+      check(!(await quickInputShown()), "a dialog for a file was asked although the SQL was refused");
+      refused.push(item.text);
+      await dropScratch(bad);
+    }
+
+    // A table the project does not have: said at the end of the sentence, with the way to declare it.
+    await open(LEDGER);
+    await clearNotifications();
+    void vscode.commands.executeCommand("dbtS2.convertToModel", fileUri(LEDGER));
+    const unknown = await waitNotification((message) => message.endsWith("1 table is not in the project: other_db.ledger."), "the sentence about the table that is not in the project");
+    check(unknown.buttons.includes("Add as Sources…"), `buttons ${JSON.stringify(unknown.buttons)}`);
+    const sentenceShot = shot("authoring 15 a table the project does not have");
+    check(await clickNotificationButton("Add as Sources…"), "no Add as Sources… button");
+    const pick = await waitQuickInput("dbt S2: add missing sources to style_vault", "the pick of the tables", true);
+    check(pick.rows.some((r) => r.label === "other_db.ledger"), `rows ${JSON.stringify(pick.rows)}`);
+    await escape();
+    await waitFor(async () => !(await quickInputShown()), 5000, "the box to close");
+    return { wroteOne: wroteOne.text, made: made.text, refused, unknown: unknown.text, dialogShot, sentenceShot };
+  });
+
+  await step("authoring 16: the models and sources of the steps before are put back", async () => {
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    for (const file of [STG_PAYMENTS, RAW_READS, LEDGER]) fs.rmSync(here(file), { force: true });
+    await ready(6);
+    check(read(SOURCES) === `${originalSources}      - name: payments\n      - name: refunds\n`, "sources.yml is not what the two declarations made of it");
+    return { models: models() };
+  });
+
+  // ---- the project commands, with a stand-in for dbt ----
+
+  const standin = process.env.E2E_STANDIN_DIR;
+  const calls = () => {
+    try {
+      return fs.readFileSync(path.join(standin, "calls.log"), "utf8").split("\n").filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+  const forgetCalls = () => fs.rmSync(path.join(standin, "calls.log"), { force: true });
+  const docsServers = () => vscode.tasks.taskExecutions.filter((e) => e.task.definition.command === "openDocs");
+  const stopDocsServers = async () => {
+    for (const execution of docsServers()) execution.terminate();
+    await waitFor(() => (docsServers().length === 0 ? true : undefined), 15000, "the docs server to end");
+    await sleep(500);
+  };
+  const browserPages = async () => (await cdp.targets()).filter((t) => t.type === "page" && /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url)).map((t) => t.url);
+  const askClean = async () => {
+    const done = vscode.commands.executeCommand("dbtS2.cleanProject");
+    const question = await waitFor(questionShown, 20000, "the question before dbt clean");
+    return { done, question };
+  };
+  /** A setting that the server reads: the server restarts, and the project is read again. */
+  async function serverSetting(key, value) {
+    let restarted = false;
+    const sub = api.projects.onDidChange((s) => {
+      if (s && !s.status) restarted = true;
+    });
+    try {
+      await dbtConfig().update(key, value, vscode.ConfigurationTarget.Workspace);
+      await waitFor(() => restarted, 15000, "the server to restart");
+      await waitFor(() => (phase() === "ready" ? true : undefined), 90000, "ready after the restart");
+    } finally {
+      sub.dispose();
+    }
+  }
+  const BUILD_ARG = "--e2e-build-arg";
+
+  await step("authoring 17: Clean Project asks what it will delete; no runs nothing; yes runs dbt clean with no build argument", async () => {
+    check(standin, "E2E_STANDIN_DIR is not set: the stand-in dbt is not there (scripts/e2e.sh authoring)");
+    check(dbtConfig().get("dbt.path") === path.join(standin, "dbt"), `dbtS2.dbt.path is "${dbtConfig().get("dbt.path")}"`);
+    forgetCalls();
+    await open(MODEL);
+    await setBuildArgs([BUILD_ARG]);
+    try {
+      check(JSON.stringify(dbtConfig().get("dbt.buildArgs")) === JSON.stringify([BUILD_ARG]), "dbtS2.dbt.buildArgs is not set");
+      const generic = runningGolden("project commands", 4).replace(" shop?", " style_vault?");
+      const named = runningGolden("project commands", 2).replace(" shop?", " style_vault?");
+      const first = await askClean();
+      check(first.question.text === generic, `the question reads "${first.question.text}"`);
+      check(JSON.stringify(first.question.buttons) === JSON.stringify(["Cancel", "Clean Project"]), `buttons ${JSON.stringify(first.question.buttons)}`);
+      const genericShot = shot("authoring 17 the question when no folder is named");
+      check(await clickDialogButton("Cancel"), "no Cancel button");
+      await first.done;
+      await sleep(1500);
+      check(calls().length === 0, `dbt ran after a no: ${JSON.stringify(calls())}`);
+      // The project names the folders it cleans: the question names them.
+      fs.appendFileSync(here("dbt_project.yml"), 'clean-targets: ["target", "dbt_packages"]\n');
+      const second = await waitFor(async () => {
+        const attempt = await askClean();
+        if (attempt.question.text === named) return attempt;
+        await clickDialogButton("Cancel");
+        await attempt.done;
+        await sleep(1000);
+        return undefined;
+      }, 40000, `the question "${named}"`);
+      const namedShot = shot("authoring 17 the question when the folders are named");
+      check(calls().length === 0, `dbt ran before the yes: ${JSON.stringify(calls())}`);
+      check(await clickDialogButton("Clean Project"), "no Clean Project button");
+      await second.done;
+      check(JSON.stringify(calls()) === JSON.stringify(["clean"]), `dbt was started as ${JSON.stringify(calls())}`);
+      return { generic: first.question.text, named: second.question.text, calls: calls(), genericShot, namedShot };
+    } finally {
+      fs.writeFileSync(here("dbt_project.yml"), originalProject);
+      await setBuildArgs(undefined);
+      await sleep(500);
+    }
+  });
+
+  await step("authoring 18: with dbtS2.profilesDir set, dbt clean and dbt docs generate carry --profiles-dir and no build argument", async () => {
+    forgetCalls();
+    await setBuildArgs([BUILD_ARG]);
+    await serverSetting("profilesDir", "${workspaceFolder}");
+    try {
+      check(JSON.stringify(dbtConfig().get("dbt.buildArgs")) === JSON.stringify([BUILD_ARG]), "dbtS2.dbt.buildArgs is not set");
+      await open(MODEL);
+      const first = await askClean();
+      check(await clickDialogButton("Clean Project"), "no Clean Project button");
+      await first.done;
+      await clearNotifications();
+      // Not awaited: the command ends when the message after the run is answered.
+      void vscode.commands.executeCommand("dbtS2.generateDocs");
+      const said = await waitNotification((text) => text === "The docs of style_vault are generated.", "the message that the docs are generated");
+      check(said.buttons.includes("Open dbt Docs"), `buttons ${JSON.stringify(said.buttons)}`);
+      check(JSON.stringify(calls()) === JSON.stringify(["clean --profiles-dir .", "docs generate --profiles-dir ."]), `dbt was started as ${JSON.stringify(calls())}`);
+      check(fs.existsSync(here("target/info_schema/v1")), "the stand-in made no target/info_schema/v1");
+      await clearNotifications();
+      return { calls: calls(), said: said.text };
+    } finally {
+      await serverSetting("profilesDir", undefined);
+      await setBuildArgs(undefined);
+      await clearNotifications();
+    }
+  });
+
+  await step("authoring 19: a dbt that fails is said in one sentence, releases the project, and no docs server follows a docs generate that failed", async () => {
+    const failing = (name) => path.join(standin, `fail-${name}`);
+    forgetCalls();
+    await open(MODEL);
+    fs.writeFileSync(failing("clean"), "");
+    try {
+      await clearNotifications();
+      const failed = await askClean();
+      check(await clickDialogButton("Clean Project"), "no Clean Project button");
+      await failed.done;
+      const sentence = runningGolden("project commands", 5);
+      const said = await waitNotification((text) => text === sentence, `"${sentence}"`);
+      check(JSON.stringify(calls()) === JSON.stringify(["clean"]), `dbt was started as ${JSON.stringify(calls())}`);
+      // The project is free again: the next one runs.
+      fs.rmSync(failing("clean"));
+      const again = await askClean();
+      check(await clickDialogButton("Clean Project"), "no Clean Project button the second time");
+      await again.done;
+      check(JSON.stringify(calls()) === JSON.stringify(["clean", "clean"]), `dbt was started as ${JSON.stringify(calls())}`);
+      // A docs generate that fails: Open dbt Docs goes no further.
+      fs.rmSync(here("target"), { recursive: true, force: true });
+      fs.writeFileSync(failing("docs-generate"), "");
+      forgetCalls();
+      await clearNotifications();
+      void vscode.commands.executeCommand("dbtS2.openDocs");
+      await waitNotification((text) => text.startsWith("dbt has not written the docs of style_vault"), "the offer to generate the docs");
+      check(await clickNotificationButton("Generate dbt Docs"), "no Generate dbt Docs button");
+      const generate = await waitNotification((text) => text === "Generate dbt Docs failed: dbt ended with exit code 1. Its output is in the terminal.", "the sentence that docs generate failed");
+      await sleep(1500);
+      check(JSON.stringify(calls()) === JSON.stringify(["docs generate"]), `dbt was started as ${JSON.stringify(calls())}`);
+      check(docsServers().length === 0, "a docs server was started after the failed docs generate");
+      return { clean: said.text, generate: generate.text, shot: shot("authoring 19 a docs generate that failed") };
+    } finally {
+      fs.rmSync(failing("clean"), { force: true });
+      fs.rmSync(failing("docs-generate"), { force: true });
+      await clearNotifications();
+    }
+  });
+
+  await step("authoring 20: Open dbt Docs offers to generate the docs first, then serves them once, in an editor tab", async () => {
+    fs.rmSync(here("target"), { recursive: true, force: true });
+    forgetCalls();
+    await setBuildArgs([BUILD_ARG]);
+    await open(MODEL);
+    await clearNotifications();
+    void vscode.commands.executeCommand("dbtS2.openDocs");
+    const offer = await waitNotification((text) => text === "dbt has not written the docs of style_vault into its target folder yet. Generate them first?", "the offer to generate the docs");
+    check(offer.buttons.includes("Generate dbt Docs"), `buttons ${JSON.stringify(offer.buttons)}`);
+    check(calls().length === 0, `dbt ran before the yes: ${JSON.stringify(calls())}`);
+    check(await clickNotificationButton("Generate dbt Docs"), "no Generate dbt Docs button");
+    const serve = "docs serve --host 127.0.0.1 --port 8580 --no-open";
+    await waitFor(() => (calls().includes(serve) ? true : undefined), 60000, "dbt docs serve to be started");
+    check(JSON.stringify(calls()) === JSON.stringify(["docs generate", serve]), `dbt was started as ${JSON.stringify(calls())}`);
+    check(fs.existsSync(here("target/info_schema/v1")), "no target/info_schema/v1");
+    const pages = await waitFor(async () => {
+      const found = await browserPages();
+      return found.includes("http://127.0.0.1:8580/") ? found : undefined;
+    }, 30000, "a browser tab on http://127.0.0.1:8580/");
+    const tab = vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.label.includes("dbt docs stand-in") || t.label.includes("127.0.0.1:8580"));
+    await sleep(800);
+    return { calls: calls(), pages, tab: tab?.label, servers: docsServers().length, shot: shot("authoring 20 the docs in an editor tab") };
+  });
+
+  await step("authoring 21: a second Open dbt Docs starts no second server, and shows the one that runs, whatever dbtS2.docs.port says now", async () => {
+    const before = calls().length;
+    check(docsServers().length === 1, `${docsServers().length} docs servers run`);
+    void vscode.commands.executeCommand("dbtS2.openDocs");
+    await sleep(2500);
+    check(calls().length === before && docsServers().length === 1, `a second server was started: ${JSON.stringify(calls())}`);
+    // The setting changed while the server runs: the tab shows the server that runs, on its own port.
+    await dbtConfig().update("docs.port", 8581, vscode.ConfigurationTarget.Workspace);
+    try {
+      void vscode.commands.executeCommand("dbtS2.openDocs");
+      await sleep(3000);
+      const now = await browserPages();
+      check(!now.includes("http://127.0.0.1:8581/"), `a tab shows http://127.0.0.1:8581/, where nothing runs: ${JSON.stringify(now)}`);
+      check(calls().length === before && docsServers().length === 1, `a second server was started: ${JSON.stringify(calls())}`);
+      return { tabs: now, shot: shot("authoring 21 the tab after the port changed") };
+    } finally {
+      await dbtConfig().update("docs.port", undefined, vscode.ConfigurationTarget.Workspace);
+    }
+  });
+
+  await step("authoring 22: with dbtS2.docs.port set, dbt docs serve gets it, and the tab is on it", async () => {
+    await stopDocsServers();
+    forgetCalls();
+    await dbtConfig().update("docs.port", 8581, vscode.ConfigurationTarget.Workspace);
+    try {
+      void vscode.commands.executeCommand("dbtS2.openDocs");
+      const serve = "docs serve --host 127.0.0.1 --port 8581 --no-open";
+      await waitFor(() => (calls().includes(serve) ? true : undefined), 30000, "dbt docs serve to be started on port 8581");
+      check(JSON.stringify(calls()) === JSON.stringify([serve]), `dbt was started as ${JSON.stringify(calls())}`);
+      await waitFor(async () => ((await browserPages()).includes("http://127.0.0.1:8581/") ? true : undefined), 30000, "a browser tab on http://127.0.0.1:8581/");
+      return { calls: calls() };
+    } finally {
+      await dbtConfig().update("docs.port", undefined, vscode.ConfigurationTarget.Workspace);
+      await stopDocsServers();
+    }
+  });
+
+  await step("authoring 23: a docs server that ends at once is said, with the terminal as the place to look", async () => {
+    forgetCalls();
+    await setBuildArgs(undefined);
+    fs.writeFileSync(path.join(standin, "serve-exits"), "");
+    try {
+      await clearNotifications();
+      void vscode.commands.executeCommand("dbtS2.openDocs");
+      const sentence = "dbt docs serve ended before it answered at http://127.0.0.1:8580/. Its output is in the terminal.";
+      const said = await waitNotification((text) => text === sentence, `"${sentence}"`);
+      check(calls().length === 1 && calls()[0] === "docs serve --host 127.0.0.1 --port 8580 --no-open", `dbt was started as ${JSON.stringify(calls())}`);
+      check(docsServers().length === 0, "a docs server is still on");
+      return { said: said.text, shot: shot("authoring 23 the docs server that ended") };
+    } finally {
+      fs.rmSync(path.join(standin, "serve-exits"), { force: true });
+      await stopDocsServers();
+    }
+  });
+
+  await step("authoring 24: something else answers at the address: Open dbt Docs says so, starts nothing, and opens it on request", async () => {
+    forgetCalls();
+    await open(MODEL);
+    check(fs.existsSync(here("target/info_schema/v1")), "the docs are not generated: the question would be another one");
+    const other = http.createServer((request, response) => response.end("not dbt"));
+    await new Promise((resolve, reject) => other.once("error", reject).listen(8580, "127.0.0.1", resolve));
+    try {
+      await clearNotifications();
+      const tabs = (await browserPages()).length;
+      void vscode.commands.executeCommand("dbtS2.openDocs");
+      const sentence = "Something already answers at http://127.0.0.1:8580/, and dbt S2 did not start it in this window. Open it, or set another port in dbtS2.docs.port.";
+      const warning = await waitNotification((text) => text === sentence, `"${sentence}"`);
+      check(warning.buttons.includes("Open It"), `buttons ${JSON.stringify(warning.buttons)}`);
+      check(calls().length === 0 && docsServers().length === 0, `a docs server was started: ${JSON.stringify(calls())}`);
+      check(await clickNotificationButton("Open It"), "no Open It button");
+      await waitFor(async () => ((await browserPages()).length > tabs ? true : undefined), 20000, "a browser tab on the server that answers");
+      return { warning: warning.text, shot: shot("authoring 24 something else answers at the address") };
+    } finally {
+      other.closeAllConnections?.();
+      await new Promise((resolve) => other.close(resolve));
+    }
+  });
+
+  await step("authoring 25: the Command Palette offers the new commands, and Bookmark Query only when the Results panel has a result", async () => {
+    const paletteLabels = async (query) => {
+      await vscode.commands.executeCommand("workbench.action.showCommands");
+      await waitFor(async () => ((await quickPickShown())?.rows.length ? true : undefined), 10000, "the command palette");
+      await cdp.type(query);
+      await sleep(1200);
+      const labels = ((await quickPickShown())?.rows ?? []).map((r) => r.label);
+      await escape();
+      return labels;
+    };
+    await open(MODEL);
+    const offered = {};
+    for (const name of ["Show Documentation", "Add Missing Sources", "Add Source…", "Convert to dbt Model", "Clean Project", "Generate dbt Docs", "Open dbt Docs", "Copy Model Name", "Show Bookmarks"]) {
+      const labels = await paletteLabels(`dbt S2: ${name}`);
+      check(labels.includes(`dbt S2: ${name}`), `the palette lists ${JSON.stringify(labels)} for "${name}"`);
+      offered[name] = true;
+    }
+    const bookmarks = await paletteLabels("dbt S2: Bookmark");
+    check(bookmarks.includes("dbt S2: Show Bookmarks"), `the palette lists ${JSON.stringify(bookmarks)}`);
+    check(!bookmarks.includes("dbt S2: Bookmark Query"), `Bookmark Query is offered with no result: ${JSON.stringify(bookmarks)}`);
+    return { offered: Object.keys(offered).length, bookmarks, shot: shot("authoring 25 the palette on Bookmark") };
+  });
+
+  await step("authoring 26: the project is as it began, but for the two sources", async () => {
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    const skip = new Set(["target", "logs", ".vscode", "dbt_packages"]);
+    const files = (base, dir = base) =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        if (skip.has(entry.name)) return [];
+        const full = path.join(dir, entry.name);
+        return entry.isDirectory() ? files(base, full) : [path.relative(base, full)];
+      });
+    const now = files(root()).sort();
+    const began = files(STYLE_VAULT).sort();
+    check(JSON.stringify(now) === JSON.stringify(began), `files now ${JSON.stringify(now)}, at the start ${JSON.stringify(began)}`);
+    const differ = began.filter((file) => fs.readFileSync(here(file), "utf8") !== fs.readFileSync(path.join(STYLE_VAULT, file), "utf8"));
+    check(JSON.stringify(differ) === JSON.stringify([SOURCES]), `files that differ: ${JSON.stringify(differ)}`);
+    check(docsServers().length === 0, "a docs server is left running");
+    return { files: now.length, differ };
+  });
+}
+
 async function run() {
   fs.mkdirSync(OUT, { recursive: true });
   facts.vscode = vscode.version;
@@ -5131,6 +6133,7 @@ async function run() {
     if (SCENARIO === "format") await formatChecks();
     if (SCENARIO === "rename") await renameChecks();
     if (SCENARIO === "style") await styleChecks();
+    if (SCENARIO === "authoring") await authoringChecks();
     if (SCENARIO === "running") await runningChecks();
     if (SCENARIO === "corpus") await corpusChecks();
   }

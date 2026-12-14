@@ -119,7 +119,7 @@ Run these checks before opening a pull request:
    scripts/e2e.sh mini
    ```
 
-   Other offline scenarios: `packages`, `download`, `editor`, `lint`, `language`, `typing`, `completion`, `reading`, `format`, `rename`, `style` (plus `corpus` when `E2E_CORPUS=/path/to/dbt-project` is set). Once VS Code has been cached by a prior run, pass `E2E_NETWORK=none` to run offline. Reports and screenshots are written to `${E2E_REPORT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/reports/e2e}/<scenario>/`. `E2E_VSIX=<file>` runs a package other than `extension/dbt-s2-linux-x64-<version>.vsix`.
+   Other offline scenarios: `packages`, `download`, `editor`, `lint`, `language`, `typing`, `completion`, `reading`, `format`, `rename`, `style`, `authoring` (plus `corpus` when `E2E_CORPUS=/path/to/dbt-project` is set). Once VS Code has been cached by a prior run, pass `E2E_NETWORK=none` to run offline. Reports and screenshots are written to `${E2E_REPORT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/reports/e2e}/<scenario>/`. `E2E_VSIX=<file>` runs a package other than `extension/dbt-s2-linux-x64-<version>.vsix`.
 
 ### Tests that keep the package, the manifest and the schema in step
 

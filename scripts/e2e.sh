@@ -21,6 +21,10 @@
 #                                  # the findings and their fixes, dbt_s2.yml, the rules of a project (Show Rules,
 #                                  # the places and their order, Create dbt_s2.yml, the light bulb's Turn off),
 #                                  # on a copy of style_vault
+#   scripts/e2e.sh authoring       # the Documentation tab, sources, Convert to dbt Model and the project commands
+#                                  # (Clean Project, Generate and Open dbt Docs, Copy Model Name, the Command Palette), on a
+#                                  # copy of style_vault, with a stand-in for dbt that records its arguments and serves a
+#                                  # page for docs serve; dialogs in the page, the file dialog as a quick pick
 #   E2E_CORPUS=/path/to/project E2E_CORPUS_SCENES=/a.json:/b.json scripts/e2e.sh corpus
 #                                  # a real project, mounted read-only, cold then warm start
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
@@ -60,7 +64,7 @@ IMAGE="dbt-s2-e2e:bookworm"
 VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$EXT/package.json")"
 VSIX="${E2E_VSIX:-$EXT/dbt-s2-linux-x64-$VERSION.vsix}"
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-  sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,54p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 SCENARIOS=("$@")
@@ -77,8 +81,8 @@ EOF
 
 for scenario in "${SCENARIOS[@]}"; do
   case "$scenario" in
-    mini|packages|download|editor|corpus|live|running|lint|language|typing|completion|reading|format|rename|style) ;;
-    *) echo "unknown scenario $scenario (mini, packages, download, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename, style)" >&2; exit 2 ;;
+    mini|packages|download|editor|corpus|live|running|lint|language|typing|completion|reading|format|rename|style|authoring) ;;
+    *) echo "unknown scenario $scenario (mini, packages, download, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename, style, authoring)" >&2; exit 2 ;;
   esac
   if [ "$scenario" = corpus ]; then
     if [ -z "${E2E_CORPUS:-}" ] || [ ! -d "$E2E_CORPUS" ]; then
@@ -508,9 +512,47 @@ for scenario in "${SCENARIOS[@]}"; do
       fresh_copy "$REPO/server/fixtures/style_vault" "$CACHE/work/style/style_vault"
       rm -rf "$CACHE/xdg-style"
       run style "$CACHE/work/style/style_vault" "" "$CACHE/xdg-style" "${NETWORK_ARGS[@]}" || status=1 ;;
+    authoring)
+      fresh_copy "$REPO/server/fixtures/style_vault" "$CACHE/work/authoring/style_vault"
+      # A stand-in for dbt: it records its arguments (calls.log, one line a call), makes the docs folder for `docs generate`,
+      # exits 0 for `clean`, and for `docs serve --host H --port P` serves one small page on that address until it is ended.
+      # A file serve-exits beside it makes `docs serve` end at once; a file fail-clean or fail-docs-generate makes that command
+      # exit 1. The suite reads the log and writes the files.
+      BIN="$CACHE/work/authoring/bin" && rm -rf "$BIN" && mkdir -p "$BIN"
+      cat > "$BIN/dbt" <<'STANDIN'
+#!/bin/sh
+here="$(dirname "$0")"
+printf '%s\n' "$*" >> "$here/calls.log"
+key="$1${2:+-$2}"
+if [ -e "$here/fail-$key" ]; then echo "stand-in: $key fails" >&2; exit 1; fi
+case "$1" in
+  clean) exit 0 ;;
+  docs)
+    case "$2" in
+      generate) mkdir -p target/info_schema/v1; exit 0 ;;
+      serve)
+        if [ -e "$here/serve-exits" ]; then echo "stand-in: docs serve ends at once" >&2; exit 3; fi
+        host=127.0.0.1; port=8580
+        while [ $# -gt 0 ]; do
+          case "$1" in --host) host="$2"; shift ;; --port) port="$2"; shift ;; esac
+          shift
+        done
+        exec node -e 'require("http").createServer((q, r) => { r.setHeader("content-type", "text/html"); r.end("<!DOCTYPE html><title>dbt docs stand-in</title><p>stand-in docs"); }).listen(Number(process.argv[2]), process.argv[1])' "$host" "$port" ;;
+    esac ;;
+esac
+echo "stand-in: not expected: $*" >&2
+exit 2
+STANDIN
+      chmod +x "$BIN/dbt"
+      rm -rf "$CACHE/xdg-authoring"
+      # Dialogs in the page, so that a test can read and click them (which also needs the driver); the file dialog as a quick
+      # pick, because a native one cannot be driven under xvfb.
+      run authoring "$CACHE/work/authoring/style_vault" "" "$CACHE/xdg-authoring" "${NETWORK_ARGS[@]}" \
+        -e E2E_STANDIN_DIR="$BIN" -e E2E_DRIVER=1 \
+        -e E2E_SETTINGS="{\"window.dialogStyle\":\"custom\",\"files.simpleDialog.enable\":true,\"dbtS2.dbt.path\":\"$BIN/dbt\"}" || status=1 ;;
     corpus)
       corpus_run || status=1 ;;
-    *) echo "unknown scenario $scenario (mini, packages, download, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename, style)" >&2; exit 2 ;;
+    *) echo "unknown scenario $scenario (mini, packages, download, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename, style, authoring)" >&2; exit 2 ;;
   esac
 done
 exit $status
