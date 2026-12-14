@@ -114,6 +114,62 @@ impl DbtCommand {
     }
 }
 
+/// Whether a run builds incremental models and seeds on what is there, or from scratch
+/// (`--full-refresh`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Refresh {
+    #[default]
+    Normal,
+    Full,
+}
+
+impl Refresh {
+    pub fn is_normal(&self) -> bool {
+        *self == Refresh::Normal
+    }
+}
+
+/// A command of the editor as the user chose it: the command, and whether it rebuilds
+/// from scratch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunChoice {
+    pub command: DbtCommand,
+    pub refresh: Refresh,
+}
+
+impl From<DbtCommand> for RunChoice {
+    fn from(command: DbtCommand) -> RunChoice {
+        RunChoice {
+            command,
+            refresh: Refresh::Normal,
+        }
+    }
+}
+
+impl RunChoice {
+    /// `Build Model stg_orders`, `Build with Downstream stg_orders (full refresh)`.
+    pub fn write_title(&self, model: Option<&str>) -> String {
+        let title = match model {
+            Some(model) => format!("{} {model}", self.command.title()),
+            None => self.command.title().to_string(),
+        };
+        match self.refresh {
+            Refresh::Normal => title,
+            Refresh::Full => format!("{title} (full refresh)"),
+        }
+    }
+}
+
+/// The verbs of dbt that take `--full-refresh`: `build` and `run` here (`dbt test` does
+/// not).
+fn takes_full_refresh(command: DbtCommand) -> bool {
+    matches!(command.verb(), "build" | "run")
+}
+
+/// The flag of a full refresh, and its short form.
+const FULL_REFRESH_FLAGS: [&str; 2] = ["--full-refresh", "-f"];
+
 /// The name as dbt reads it in a selection as exactly that name: `fqn:` where it would be
 /// read as a method, a file or a graph operator, and `[ ]` around what would match other
 /// names.
@@ -167,15 +223,18 @@ const SELECTION_FLAGS: [&str; 5] = ["--select", "-s", "--models", "-m", "--selec
 const SHORT_FLAGS_WITH_VALUE: [&str; 3] = ["-t", "-s", "-m"];
 
 /// The arguments after the program: the command and its selection, the project
-/// settings, then `build_args`. A flag of `build_args` replaces the same flag of the
-/// settings; one that selects is left out, the selection being the command's. A model
-/// that dbt cannot be told to select alone is refused.
+/// settings, then `build_args`, and `--full-refresh` last for a full refresh that
+/// `build_args` does not already ask for. A flag of `build_args` replaces the same flag
+/// of the settings; one that selects is left out, the selection being the command's. A
+/// model that dbt cannot be told to select alone is refused, and so is a full refresh of
+/// a command whose verb does not take it.
 pub fn compose_arguments(
-    command: DbtCommand,
+    choice: impl Into<RunChoice>,
     model: Option<&str>,
     settings: &ProjectSettings,
     build_args: &[String],
 ) -> Result<Vec<String>, String> {
+    let RunChoice { command, refresh } = choice.into();
     if command.is_modified() {
         return Err(format!(
             "{} selects the modified nodes: it is planned, not composed from a model.",
@@ -185,6 +244,13 @@ pub fn compose_arguments(
     if let Some(refusal) = model.and_then(refuse_name) {
         return Err(refusal);
     }
+    if refresh == Refresh::Full && !takes_full_refresh(command) {
+        return Err(format!(
+            "dbt S2 cannot run {} with a full refresh: dbt {} does not take --full-refresh.",
+            command.title(),
+            command.verb()
+        ));
+    }
     let flags = SelectionFlags {
         select: model
             .and_then(|model| command.selection(model))
@@ -192,12 +258,15 @@ pub fn compose_arguments(
             .collect(),
         ..SelectionFlags::default()
     };
-    Ok(compose_selection_arguments(
-        command.verb(),
-        &flags,
-        settings,
-        build_args,
-    ))
+    let mut arguments =
+        compose_selection_arguments(command.verb(), &flags, settings, build_args);
+    let asked = arguments
+        .iter()
+        .any(|argument| FULL_REFRESH_FLAGS.contains(&argument.as_str()));
+    if refresh == Refresh::Full && !asked {
+        arguments.push(FULL_REFRESH_FLAGS[0].to_string());
+    }
+    Ok(arguments)
 }
 
 /// How a run of dbt reads the state of an earlier run, its `manifest.json` in a folder.

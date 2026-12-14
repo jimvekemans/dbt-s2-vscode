@@ -1666,6 +1666,17 @@ pub enum DbtCommandKind {
     ModifiedClone,
 }
 
+/// Whether a run of dbt builds incremental models and seeds on what is there, or from
+/// scratch with `--full-refresh`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DbtRefresh.ts")]
+pub enum DbtRefresh {
+    #[default]
+    Normal,
+    Full,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "DbtCommandParams.ts")]
@@ -1682,6 +1693,10 @@ pub struct DbtCommandParams {
     /// `dbtS2.dbt.buildArgs`.
     #[serde(default)]
     pub build_args: Vec<String>,
+    /// Normal when absent. A full refresh of `testModel` is refused.
+    #[serde(default)]
+    #[ts(optional)]
+    pub refresh: Option<DbtRefresh>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1716,6 +1731,10 @@ pub struct DbtRunEndedParams {
     #[serde(default)]
     #[ts(optional)]
     pub selection: Option<String>,
+    /// As [`DbtCommandParams::refresh`] asked; the list of runs keeps it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub refresh: Option<DbtRefresh>,
     /// As [`DbtCommandLine::target_path`] gave it.
     pub target_path: String,
     /// RFC 3339.
@@ -1759,6 +1778,8 @@ pub struct DbtRuns {
 pub struct DbtRunRow {
     pub command: DbtCommandKind,
     pub model: Option<String>,
+    /// What *Run Again* runs it with.
+    pub refresh: DbtRefresh,
     /// `Build Model stg_orders`.
     pub label: String,
     /// `built · 14:02`.

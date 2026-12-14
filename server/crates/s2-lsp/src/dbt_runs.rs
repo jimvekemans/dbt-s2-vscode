@@ -14,7 +14,7 @@ use lsp_types::{
 };
 use s2_dbt::{
     DbtCommand, EndSeverity, ModelOutcome, NameLocator, Place, Point, ProjectSettings,
-    RunEnd, RunEntry, Severity, Since,
+    Refresh, RunChoice, RunEnd, RunEntry, Severity, Since,
 };
 use s2_project::NodeKind;
 use s2_sql::sqlparser::tokenizer::Token;
@@ -24,8 +24,8 @@ use crate::analysis::Analysis;
 use crate::errors::DbtRunError;
 use crate::paths::{path_from_uri, uri_from_path};
 use crate::protocol::{
-    DbtCommandKind, DbtCommandLine, DbtCommandParams, DbtMessageSeverity, DbtRunEnded,
-    DbtRunEndedParams, DbtRunRow, DbtRuns, ModifiedCommandParams,
+    DbtCommandKind, DbtCommandLine, DbtCommandParams, DbtMessageSeverity, DbtRefresh,
+    DbtRunEnded, DbtRunEndedParams, DbtRunRow, DbtRuns, ModifiedCommandParams,
     ModifiedCommandResult, ModifiedScope, ModifiedStateMode, ModifiedStepLine,
     ModifiedVerb, command,
 };
@@ -202,8 +202,9 @@ impl DbtRunState {
                 }
             },
         };
+        let choice = choose_run(command, params.refresh);
         let arguments = s2_dbt::compose_arguments(
-            command,
+            choice,
             model.as_deref(),
             &self.read_settings(),
             &params.build_args,
@@ -232,10 +233,7 @@ impl DbtRunState {
         let target_path = self.find_target_path(&arguments);
         Ok(DbtCommandLine {
             command_line: s2_dbt::show_command_line("dbt", &arguments),
-            title: match &model {
-                Some(model) => format!("{} {model}", command.title()),
-                None => command.title().to_string(),
-            },
+            title: choice.write_title(model.as_deref()),
             arguments,
             model,
             project,
@@ -387,7 +385,7 @@ impl DbtRunState {
             self.problems.push(kept);
         }
         let entry = RunEntry::new(
-            command,
+            choose_run(command, params.refresh),
             params.model,
             params.selection,
             s2_dbt::write_run_summary(&run),
@@ -507,6 +505,10 @@ impl DbtRunState {
             .into_iter()
             .map(|entry| DbtRunRow {
                 command: convert_kind(entry.command),
+                refresh: match entry.refresh {
+                    Refresh::Normal => DbtRefresh::Normal,
+                    Refresh::Full => DbtRefresh::Full,
+                },
                 label: entry.label(),
                 description: entry.description(),
                 detail: entry.command_line,
@@ -624,6 +626,15 @@ fn convert_command(kind: DbtCommandKind) -> DbtCommand {
         DbtCommandKind::ModifiedCompile => DbtCommand::ModifiedCompile,
         DbtCommandKind::ModifiedClone => DbtCommand::ModifiedClone,
     }
+}
+
+/// The command with the refresh the editor asked for; normal when it asked for none.
+fn choose_run(command: DbtCommand, refresh: Option<DbtRefresh>) -> RunChoice {
+    let refresh = match refresh.unwrap_or_default() {
+        DbtRefresh::Normal => Refresh::Normal,
+        DbtRefresh::Full => Refresh::Full,
+    };
+    RunChoice { command, refresh }
 }
 
 fn convert_kind(command: DbtCommand) -> DbtCommandKind {

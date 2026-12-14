@@ -18,9 +18,9 @@ mod yaml_place;
 
 pub use command::{
     DbtCommand, MOST_NAMED_NODES, ModifiedScope, ModifiedStep, ModifiedVerb,
-    ProjectSettings, SelectionFlags, StateFlags, StateMode, compose_arguments,
-    compose_selection_arguments, find_default_target, plan_modified_steps, quote_shown,
-    show_command_line, show_profiles_dir,
+    ProjectSettings, Refresh, RunChoice, SelectionFlags, StateFlags, StateMode,
+    compose_arguments, compose_selection_arguments, find_default_target,
+    plan_modified_steps, quote_shown, show_command_line, show_profiles_dir,
 };
 pub use outcome::{
     DbtRun, ModelOutcome, ModelState, NameLocator, Place, Point, Problem, ProblemCode,

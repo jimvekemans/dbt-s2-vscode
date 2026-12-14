@@ -419,7 +419,7 @@ rules:
 
 ## Running dbt
 
-*Build Model*, *Build with Upstream*, *Build with Downstream*, *Build with Both*, *Run Model*, *Test Model* and *Build Project* sit in the editor title's run menu of a model, in the Command Palette, and as *Build* above the model's first line. dbt S2 composes the command line (`dbt build --select +stg_orders --target … --profiles-dir … --vars …`, then `dbtS2.dbt.buildArgs`) and runs your own `dbt` (`PATH`, or `dbtS2.dbt.path`) as a VS Code task in a terminal you can read and stop. dbt S2's own connection builds nothing.
+*Build Model*, *Build with Upstream*, *Build with Downstream*, *Build with Both*, *Run Model*, *Test Model* and *Build Project* sit in the editor title's run menu of a model, in the Command Palette, and as *Build* above the model's first line. Each entry of the run menu has its icon, and the button shows the one you chose last. Beside it, the editor title of a model has four buttons of its own: *Preview Model* (the rows, `Ctrl+Enter`), *Run Model*, *Test Model* and *Open Compiled SQL* (`Ctrl+'`). *Build with Options…*, in the run menu, asks which models around it to build (upstream `+model`, downstream `model+`, or both) and whether to rebuild incremental models and seeds from scratch (`--full-refresh`); while you tick, its title names the build and its placeholder shows the exact command line, and the boxes you ticked are ticked again next time in that workspace. *Show Runs* keeps a full refresh, and *Run Again* repeats it. dbt S2 composes the command line (`dbt build --select +stg_orders --target … --profiles-dir … --vars …`, then `dbtS2.dbt.buildArgs`) and runs your own `dbt` (`PATH`, or `dbtS2.dbt.path`) as a VS Code task in a terminal you can read and stop. dbt S2's own connection builds nothing.
 
 When dbt ends, dbt S2 reads its `run_results.json` and `manifest.json` and puts the outcome on each model it built: a lens such as `built in 12.4 s · 14:02`, `failed after 2.1 s · 14:02` or `skipped: stg_orders failed`, the engine's error as a problem on the line of the template it names, a failed test on its line in the model's YAML, and ` · changed since` once the file changes again (a save, or a change on disk that no save made, such as a checkout or another editor; the problems of that model go with it). The results are read from the `target-path` of `dbt_project.yml` (`target` when it names none; `--target-path` in `dbtS2.dbt.buildArgs` and `DBT_TARGET_PATH` win, and a path that Jinja writes is left to dbt). *Show Runs* lists the last 20 runs with *Run Again*. A second run while one runs is refused; only *Build Project* asks first.
 
@@ -605,7 +605,7 @@ Every command is in the Command Palette as *dbt S2: <title>* when it makes sense
 | *Go Live*, *Go Offline* | Switch live mode on and off (see [Live mode](#live-mode)). | status bar menu |
 | *Sync Catalog from Warehouse* | Reads the real columns of the sources. | status bar menu |
 | *Forget Warehouse Columns* | Removes the columns that sync kept. | |
-| *Preview Model* | The first rows of the model. | `Alt+Enter`, `Ctrl+Enter`, editor context menu, lens |
+| *Preview Model* | The first rows of the model. | `Alt+Enter`, `Ctrl+Enter`, editor title, editor context menu, lens |
 | *Preview CTE at Cursor* | The first rows of the CTE the cursor is in. | `Alt+Shift+Enter`, editor context menu |
 | *Preview CTE* | The same, from the lens above a CTE (not in the Command Palette). | lens |
 | *Check Model Against Warehouse* | Asks SingleStore whether it accepts the model's SQL. | after each save, when `dbtS2.live.checkOnSave` is on |
@@ -621,7 +621,8 @@ Every command is in the Command Palette as *dbt S2: <title>* when it makes sense
 | *Open Raw Plan* | Shows SingleStore's own plan. | Query Plan view title |
 | *Show Chunk Plan* | What each chunk of a chunked rebuild reads. | the lens above the model |
 | *Explain Rule* | What a rule checks, writes and why, and when it leaves a place. | light bulb on a finding |
-| *Build Model*, *Build with Upstream*, *Build with Downstream*, *Build with Both*, *Run Model*, *Test Model* | Run your `dbt` on the model, as the name says. | run menu of the editor title, lens |
+| *Build Model*, *Build with Upstream*, *Build with Downstream*, *Build with Both*, *Run Model*, *Test Model* | Run your `dbt` on the model, as the name says. | run menu of the editor title (*Run Model* and *Test Model* also as buttons of the editor title), lens |
+| *Build with Options…* | Builds the model with what you tick: upstream, downstream, a full refresh. Shows the command line before it runs. | run menu of the editor title |
 | *Build Project* | `dbt build` of the whole project, after asking. | |
 | *Show Runs* | The last 20 runs, with *Run Again*. | run menu of the editor title |
 | *Clean Project* | `dbt clean`, after a question that names the folders. | |

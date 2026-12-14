@@ -48,6 +48,7 @@ fn end_params(command: DbtCommandKind, case: &str) -> DbtRunEndedParams {
         command,
         model: None,
         selection: None,
+        refresh: None,
         target_path: running().join(case).display().to_string(),
         started: "2026-12-06T11:00:00Z".to_string(),
         ended: "2026-12-06T13:02:00Z".to_string(),
@@ -80,6 +81,7 @@ fn ask_question(
         uri: None,
         model: None,
         build_args: strings(build_args),
+        refresh: None,
     };
     let line = state
         .compose(None, profile_target.map(str::to_string), params)
@@ -300,6 +302,52 @@ fn an_older_list_is_shown_reduced_and_rewritten_without_its_full_lines() {
             "dbt run --select broken_orders",
             "dbt build --select +stg_orders"
         ]
+    );
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn a_full_refresh_is_composed_titled_and_kept_for_run_again() {
+    let cache = make_cache("full-refresh");
+    let mut state = make_state(&cache);
+    let params = DbtCommandParams {
+        command: DbtCommandKind::BuildWithDownstream,
+        uri: None,
+        model: Some("stg_orders".to_string()),
+        build_args: Vec::new(),
+        refresh: Some(DbtRefresh::Full),
+    };
+    let line = state.compose(None, None, params.clone()).unwrap();
+    assert_eq!(
+        line.title,
+        "Build with Downstream stg_orders (full refresh)"
+    );
+    assert_eq!(
+        line.arguments.last().map(String::as_str),
+        Some("--full-refresh")
+    );
+    let test = DbtCommandParams {
+        command: DbtCommandKind::TestModel,
+        ..params
+    };
+    assert!(state.compose(None, None, test).is_err());
+    let mut ended = end_params(DbtCommandKind::BuildWithDownstream, "refused");
+    ended.model = Some("stg_orders".to_string());
+    ended.refresh = Some(DbtRefresh::Full);
+    state.end_run(None, ended).unwrap();
+    let mut normal = end_params(DbtCommandKind::RunModel, "refused");
+    normal.model = Some("broken_orders".to_string());
+    state.end_run(None, normal).unwrap();
+    let rows = state.list_runs().runs;
+    let refreshes: Vec<DbtRefresh> = rows.iter().map(|row| row.refresh).collect();
+    assert_eq!(refreshes, [DbtRefresh::Normal, DbtRefresh::Full]);
+    assert_eq!(
+        rows[1].label,
+        "Build with Downstream stg_orders (full refresh)"
+    );
+    assert_eq!(
+        rows[1].detail,
+        "dbt build --select stg_orders+ --full-refresh"
     );
     let _ = std::fs::remove_dir_all(&cache);
 }

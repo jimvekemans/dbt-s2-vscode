@@ -2,6 +2,7 @@
 // Show Runs. No `vscode` import: unit-tested.
 
 import type { DbtCommandKind } from "./generated/DbtCommandKind";
+import type { DbtRefresh } from "./generated/DbtRefresh";
 import type { DbtRunRow } from "./generated/DbtRunRow";
 import type { ProjectTaskKind } from "./generated/ProjectTaskKind";
 import { expandPath } from "./serverPath";
@@ -22,6 +23,54 @@ export const DBT_COMMANDS: DbtCommandEntry[] = [
   { id: "dbtS2.testModel", kind: "testModel", title: "Test Model" },
   { id: "dbtS2.buildProject", kind: "buildProject", title: "Build Project" },
 ];
+
+/** What *Build with Options…* adds to a build of the model: the models around it, and a full refresh. */
+export interface BuildOptions {
+  upstream: boolean;
+  downstream: boolean;
+  fullRefresh: boolean;
+}
+
+export type BuildOption = keyof BuildOptions;
+
+export const BUILD_WITH_OPTIONS_COMMAND = "dbtS2.buildWithOptions";
+
+/** The rows of its pick, in order: a label with its icon, and what dbt is told. */
+export const BUILD_OPTION_ROWS: readonly { option: BuildOption; label: string; description: string; detail: string }[] = [
+  { option: "upstream", label: "$(arrow-up) Upstream", description: "+model", detail: "Builds the models it reads first." },
+  { option: "downstream", label: "$(arrow-down) Downstream", description: "model+", detail: "Builds the models that read it afterwards." },
+  {
+    option: "fullRefresh",
+    label: "$(refresh) Full refresh",
+    description: "--full-refresh",
+    detail: "Rebuilds incremental models and seeds from scratch.",
+  },
+];
+
+/** Workspace state only: the boxes ticked last time. */
+export const BUILD_OPTIONS_KEY = "dbtS2.dbt.buildOptions";
+
+/** The kept boxes; anything that is not `true` is off. */
+export function readBuildOptions(value: unknown): BuildOptions {
+  const kept = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  return { upstream: kept.upstream === true, downstream: kept.downstream === true, fullRefresh: kept.fullRefresh === true };
+}
+
+export function optionsOf(picked: readonly BuildOption[]): BuildOptions {
+  return { upstream: picked.includes("upstream"), downstream: picked.includes("downstream"), fullRefresh: picked.includes("fullRefresh") };
+}
+
+/** The build command that the neighbours choose. */
+export function buildKindOf(options: BuildOptions): DbtCommandKind {
+  if (options.upstream && options.downstream) return "buildWithBoth";
+  if (options.upstream) return "buildWithUpstream";
+  if (options.downstream) return "buildWithDownstream";
+  return "buildModel";
+}
+
+export function refreshOf(options: BuildOptions): DbtRefresh {
+  return options.fullRefresh ? "full" : "normal";
+}
 
 export interface ProjectTaskEntry {
   /** The VS Code command. */

@@ -5,7 +5,7 @@ use std::path::Path;
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
-use crate::command::{DbtCommand, quote_shown};
+use crate::command::{DbtCommand, Refresh, RunChoice, quote_shown};
 use crate::outcome::{ModelOutcome, Problem};
 use crate::text::write_time_of_day;
 
@@ -57,17 +57,29 @@ pub struct RunEntry {
     /// user's, and are not kept. None for the commands of one model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<String>,
+    /// A full refresh, which Run Again repeats; absent from the file for a normal run.
+    #[serde(default, skip_serializing_if = "Refresh::is_normal")]
+    pub refresh: Refresh,
     /// From [`crate::write_run_summary`].
     pub summary: String,
     pub ended: DateTime<FixedOffset>,
 }
 
-/// `dbt build --select +stg_orders`, or `dbt build` for the whole project.
-pub fn write_kept_command_line(command: DbtCommand, model: Option<&str>) -> String {
+/// `dbt build --select +stg_orders`, or `dbt build` for the whole project; with
+/// `--full-refresh` after it for a full refresh.
+pub fn write_kept_command_line(
+    choice: impl Into<RunChoice>,
+    model: Option<&str>,
+) -> String {
+    let RunChoice { command, refresh } = choice.into();
     let verb = command.verb();
-    match model.and_then(|model| command.selection(model)) {
+    let line = match model.and_then(|model| command.selection(model)) {
         Some(selection) => format!("dbt {verb} --select {}", quote_shown(&selection)),
         None => format!("dbt {verb}"),
+    };
+    match refresh {
+        Refresh::Normal => line,
+        Refresh::Full => format!("{line} --full-refresh"),
     }
 }
 
@@ -78,32 +90,38 @@ pub fn write_modified_command_line(command: DbtCommand, selection: &str) -> Stri
 
 impl RunEntry {
     pub fn new(
-        command: DbtCommand,
+        choice: impl Into<RunChoice>,
         model: Option<String>,
         selection: Option<String>,
         summary: String,
         ended: DateTime<FixedOffset>,
     ) -> RunEntry {
+        let choice = choice.into();
         RunEntry {
-            command,
+            command: choice.command,
             command_line: write_entry_command_line(
-                command,
+                choice,
                 model.as_deref(),
                 &selection,
             ),
             model,
             selection,
+            refresh: choice.refresh,
             summary,
             ended,
         }
     }
 
-    /// `Build Model stg_orders`.
-    pub fn label(&self) -> String {
-        match &self.model {
-            Some(model) => format!("{} {model}", self.command.title()),
-            None => self.command.title().to_string(),
+    pub fn choice(&self) -> RunChoice {
+        RunChoice {
+            command: self.command,
+            refresh: self.refresh,
         }
+    }
+
+    /// `Build Model stg_orders`, `Build Model stg_orders (full refresh)`.
+    pub fn label(&self) -> String {
+        self.choice().write_title(self.model.as_deref())
     }
 
     /// `1 failed, 1 skipped · 14:05`.
@@ -113,13 +131,13 @@ impl RunEntry {
 }
 
 fn write_entry_command_line(
-    command: DbtCommand,
+    choice: RunChoice,
     model: Option<&str>,
     selection: &Option<String>,
 ) -> String {
     match selection {
-        Some(selection) => write_modified_command_line(command, selection),
-        None => write_kept_command_line(command, model),
+        Some(selection) => write_modified_command_line(choice.command, selection),
+        None => write_kept_command_line(choice, model),
     }
 }
 
@@ -134,7 +152,7 @@ pub fn read_runs(path: &Path) -> Vec<RunEntry> {
     runs.into_iter()
         .map(|run| RunEntry {
             command_line: write_entry_command_line(
-                run.command,
+                run.choice(),
                 run.model.as_deref(),
                 &run.selection,
             ),
