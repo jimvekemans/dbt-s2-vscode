@@ -35,9 +35,9 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 
 | In dbt Power User | In dbt S2 | From |
 |---|---|---|
-| **Ctrl+Enter**, *Execute dbt SQL* | **Ctrl+Enter**, *Preview Model*: the first 200 rows in the **Results** panel. **Alt+Shift+Enter** previews the CTE under the cursor. Once per session you choose *Go Live* first. A model whose upstream models are not built is previewed all the same: dbt S2 reads them from the shared build in `dbtS2.live.fallbackTarget` or computes them on the fly. | 0.4.0, upstream 0.5.0 |
+| **Ctrl+Enter**, *Execute dbt SQL* | **Ctrl+Enter**, *Preview Model* (the table button of the editor title): the first 200 rows in the **Results** panel. **Alt+Shift+Enter** previews the CTE under the cursor. Once per session you choose *Go Live* first. A model whose upstream models are not built is previewed all the same: dbt S2 reads them from the shared build in `dbtS2.live.fallbackTarget` or computes them on the fly. | 0.4.0, upstream 0.5.0 |
 | Run the selected text | A selection is not run on its own. Preview the CTE under the cursor, or put the statement in a scratch SQL file and press Ctrl+Enter there: *Run Statement at Cursor* runs the statement the cursor is in, from its first word to its `;`. | 0.5.0 |
-| **Ctrl+'**, *Compiled dbt Preview* | **Ctrl+'**, *Open Compiled SQL*: beside the model, follows what you type, needs no warehouse. *Switch Normal / Full-Refresh Version* shows the other variant. | 0.4.0 |
+| **Ctrl+'**, *Compiled dbt Preview* | **Ctrl+'**, *Open Compiled SQL* (a button of the editor title): beside the model, follows what you type, needs no warehouse. *Switch Normal / Full-Refresh Version* shows the other variant. | 0.4.0 |
 | *Compile dbt Model*, *Open dbt target folder compiled SQL* | Not needed: every model is compiled as you type. *Open Compiled SQL* shows the result. | 0.4.0 |
 | Format on save (`sqlfmt`) | The same `sqlfmt`, on save and with **Shift+Alt+F**. If the result would change more than layout, nothing is written and a message says why. | 0.4.0 |
 | The **Lineage** panel | The **Lineage** panel, with every column. **Column Trace** in the activity bar follows one column to its sources and its uses. *Show Column Impact* writes the list for a merge request. | 0.4.0 |
@@ -51,9 +51,10 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | *Project Healthcheck* | The lints: key settings SingleStore refuses, chunked rebuilds that lose or repeat rows, YAML columns the SQL no longer returns. | 0.4.0 |
 | *Re-parse project* | *Reindex Project*. Rarely needed: dbt S2 follows your saves. | 0.4.0 |
 | Packages installed when the project opens | One question when packages are missing, or *Install Packages*. | 0.4.0 |
-| *Build dbt Model*, *Run dbt Model*, *Test dbt Model* | *Build Model*, *Run Model*, *Test Model*: in the run menu of the editor title and above the model's first line. They run your own `dbt` in a terminal you can read. | 0.4.1 |
+| *Build dbt Model*, *Run dbt Model*, *Test dbt Model* | *Build Model*, *Run Model*, *Test Model*: in the run menu of the editor title and above the model's first line; *Run Model* and *Test Model* are also buttons of the editor title, beside *Preview Model* and *Open Compiled SQL*, as in dbt Power User. They run your own `dbt` in a terminal you can read. | 0.4.1, buttons after 1.1.0 |
 | *Build Upstream Models (+model)*, *Build Downstream Models (model+)*, *Build Upstream and Downstream Models (+model+)* | *Build with Upstream*, *Build with Downstream*, *Build with Both* | 0.4.1 |
 | *Run Upstream Models*, *Run Downstream Models* | Use the build commands above; there is no run-only variant with neighbours. | 0.4.1 |
+| `--full-refresh` in the additional parameters of a run | *Build with Options…* in the run menu: tick *Full refresh*, and upstream or downstream if you want them; it shows the command line before it runs and remembers the boxes. *Show Runs* keeps the full refresh for *Run Again*. | after 1.1.0 |
 | *Build dbt Project* | *Build Project* | 0.4.1 |
 | *Re-run Command*, run history | *Show Runs*: what ran, how it ended, run it again. | 0.4.1 |
 | *Apply defer configuration* | The setting `dbtS2.dbt.buildArgs`, for example `["--defer", "--state", "<folder>"]`. To run only what you changed, deferring to a state folder (`dbtS2.state.path`), choose the **Defer** mode in the **Modified** tab of the panel, which shows the command line before it runs. | 0.4.1, the Modified tab: after 0.10.0 |
