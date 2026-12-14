@@ -1,11 +1,12 @@
-// The seven commands that run dbt as a VS Code task, the message at the end of a run,
-// and Show Runs. The server composes the command line and reads what the run left.
+// The seven commands that run dbt as a VS Code task, Build with Options, the message at the
+// end of a run, and Show Runs. The server composes the command line and reads what the run left.
 
 import * as os from "node:os";
 import * as vscode from "vscode";
 import type { DbtCommandKind } from "./generated/DbtCommandKind";
 import type { DbtCommandLine } from "./generated/DbtCommandLine";
 import type { DbtCommandParams } from "./generated/DbtCommandParams";
+import type { DbtRefresh } from "./generated/DbtRefresh";
 import type { DbtRunEnded } from "./generated/DbtRunEnded";
 import type { DbtRunEndedParams } from "./generated/DbtRunEndedParams";
 import type { DbtRunRow } from "./generated/DbtRunRow";
@@ -17,7 +18,12 @@ import type { ProjectTaskParams } from "./generated/ProjectTaskParams";
 import type { DbtRuns as RunList } from "./generated/DbtRuns";
 import { DBT_COMMAND, DBT_RUN_ENDED, DBT_RUNS, PROJECT_TASK, SHOW_RUNS_COMMAND } from "./generated/methods";
 import {
+  BUILD_OPTIONS_KEY,
+  BUILD_OPTION_ROWS,
   BUILD_PROJECT_BUTTON,
+  BUILD_WITH_OPTIONS_COMMAND,
+  type BuildOption,
+  type BuildOptions,
   CLEAN_PROJECT_BUTTON,
   DBT_COMMANDS,
   NOT_A_MODEL,
@@ -25,10 +31,14 @@ import {
   RunLock,
   SHOW_PROBLEMS,
   SHOW_RUNS_BUTTON,
+  buildKindOf,
   chooseDbtProgram,
   exitCodeOf,
+  optionsOf,
   readBuildArgs,
+  readBuildOptions,
   readDocsPort,
+  refreshOf,
   runActions,
   runPickItems,
   runSteps,
@@ -53,6 +63,7 @@ interface StartedRun {
   server: ProjectServer;
   kind: DbtCommandKind;
   line: RunLine;
+  refresh: DbtRefresh;
   started: Date;
   /** What a step of the modified nodes selected, for the list of runs. */
   selection?: string;
@@ -69,6 +80,8 @@ interface StartedTask {
 
 /** The model the command is for, or the project. */
 type Subject = { uri: vscode.Uri } | { model: string } | { project: true };
+
+type OptionItem = vscode.QuickPickItem & { option: BuildOption };
 
 export class DbtRuns implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
@@ -91,6 +104,7 @@ export class DbtRuns implements vscode.Disposable {
       );
     }
     this.disposables.push(
+      vscode.commands.registerCommand(BUILD_WITH_OPTIONS_COMMAND, (arg: unknown) => this.guard(() => this.buildWithOptions(arg))),
       vscode.commands.registerCommand(SHOW_RUNS_COMMAND, () => this.guard(() => this.showRuns())),
       vscode.tasks.onDidEndTaskProcess((event) => void this.finish(event.execution, event.exitCode)),
       this.ended,
@@ -111,13 +125,73 @@ export class DbtRuns implements vscode.Disposable {
       if (server) await this.start(server, kind, { project: true });
       return;
     }
+    const model = this.modelFile(arg);
+    if (model) await this.start(model.server, kind, { uri: model.uri });
+  }
+
+  /** The file of the command's argument, else of the active editor, with its project; undefined (and said) when there is none. */
+  private modelFile(arg: unknown): { uri: vscode.Uri; server: ProjectServer } | undefined {
     const uri = uriOf(arg);
     const server = uri?.scheme === "file" ? this.projects.forUri(uri) : undefined;
-    if (!uri || !server) {
-      void vscode.window.showInformationMessage(NOT_A_MODEL);
-      return;
-    }
-    await this.start(server, kind, { uri });
+    if (uri && server) return { uri, server };
+    void vscode.window.showInformationMessage(NOT_A_MODEL);
+    return undefined;
+  }
+
+  /** Asks for the neighbours and a full refresh, keeps the answer for the workspace, then builds. */
+  private async buildWithOptions(arg: unknown): Promise<void> {
+    const model = this.modelFile(arg);
+    if (!model) return;
+    const options = await this.pickBuildOptions(model.server, model.uri);
+    if (!options) return;
+    await this.workspaceState.update(BUILD_OPTIONS_KEY, options);
+    await this.start(model.server, buildKindOf(options), { uri: model.uri }, refreshOf(options));
+  }
+
+  /** The boxes ticked last time, ticked again; the title and the placeholder say the build and its command line as they change. */
+  private pickBuildOptions(server: ProjectServer, uri: vscode.Uri): Promise<BuildOptions | undefined> {
+    const kept = readBuildOptions(this.workspaceState.get(BUILD_OPTIONS_KEY));
+    const pick = vscode.window.createQuickPick<OptionItem>();
+    pick.title = "dbt S2: Build with Options";
+    pick.canSelectMany = true;
+    pick.matchOnDescription = true;
+    pick.items = BUILD_OPTION_ROWS.map((row) => ({ ...row }));
+    pick.selectedItems = pick.items.filter((item) => kept[item.option]);
+    let asked = 0;
+    const describe = async (options: BuildOptions) => {
+      const ticket = ++asked;
+      pick.busy = true;
+      try {
+        const line = await server.request<DbtCommandLine>(DBT_COMMAND, this.commandParams(server, buildKindOf(options), { uri }, refreshOf(options)));
+        if (ticket === asked) [pick.title, pick.placeholder] = [line.title, line.commandLine];
+      } catch (error) {
+        if (ticket === asked) pick.placeholder = errorText(error);
+      } finally {
+        if (ticket === asked) pick.busy = false;
+      }
+    };
+    return new Promise((resolve) => {
+      let chosen: BuildOptions | undefined;
+      pick.onDidChangeSelection((items) => void describe(optionsOf(items.map((item) => item.option))));
+      pick.onDidAccept(() => {
+        chosen = optionsOf(pick.selectedItems.map((item) => item.option));
+        pick.hide();
+      });
+      pick.onDidHide(() => {
+        pick.dispose();
+        resolve(chosen);
+      });
+      pick.show();
+      void describe(kept);
+    });
+  }
+
+  private commandParams(server: ProjectServer, kind: DbtCommandKind, subject: Subject, refresh: DbtRefresh): DbtCommandParams {
+    const config = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
+    const params: DbtCommandParams = { command: kind, buildArgs: readBuildArgs(config.get("dbt.buildArgs")), refresh };
+    if ("uri" in subject) params.uri = subject.uri.toString();
+    if ("model" in subject) params.model = subject.model;
+    return params;
   }
 
   /** A target that the workspace's settings add to every run is asked about once, before anything runs. */
@@ -134,13 +208,15 @@ export class DbtRuns implements vscode.Disposable {
   }
 
   /** Asks about a workspace's target, composes the command line on the server, asks before Build Project, runs the task. */
-  async start(server: ProjectServer, kind: DbtCommandKind, subject: Subject): Promise<vscode.TaskExecution | undefined> {
+  async start(
+    server: ProjectServer,
+    kind: DbtCommandKind,
+    subject: Subject,
+    refresh: DbtRefresh = "normal",
+  ): Promise<vscode.TaskExecution | undefined> {
     const config = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
     if (!(await this.confirmTarget(server, config))) return undefined;
-    const params: DbtCommandParams = { command: kind, buildArgs: readBuildArgs(config.get("dbt.buildArgs")) };
-    if ("uri" in subject) params.uri = subject.uri.toString();
-    if ("model" in subject) params.model = subject.model;
-    const line = await server.request<DbtCommandLine>(DBT_COMMAND, params);
+    const line = await server.request<DbtCommandLine>(DBT_COMMAND, this.commandParams(server, kind, subject, refresh));
     if (line.question !== null) {
       const answer = await vscode.window.showWarningMessage(line.question, { modal: true }, BUILD_PROJECT_BUTTON);
       if (answer !== BUILD_PROJECT_BUTTON) return undefined;
@@ -153,7 +229,7 @@ export class DbtRuns implements vscode.Disposable {
     }
     try {
       const execution = await vscode.tasks.executeTask(this.prepareTask(server, kind, line, config));
-      this.track(execution, { server, kind, line, started });
+      this.track(execution, { server, kind, line, refresh, started });
       return execution;
     } catch (error) {
       this.lock.release(server.projectDir);
@@ -224,7 +300,7 @@ export class DbtRuns implements vscode.Disposable {
     const started = new Date();
     return new Promise((resolve, reject) => {
       vscode.tasks.executeTask(this.prepareTask(server, step.command, line, config)).then((execution) => {
-        this.track(execution, { server, kind: step.command, line, started, selection: step.selection, afterwards: resolve });
+        this.track(execution, { server, kind: step.command, line, refresh: "normal", started, selection: step.selection, afterwards: resolve });
       }, reject);
     });
   }
@@ -294,6 +370,7 @@ export class DbtRuns implements vscode.Disposable {
     };
     if (run.line.model !== null) params.model = run.line.model;
     if (run.selection !== undefined) params.selection = run.selection;
+    if (run.refresh !== "normal") params.refresh = run.refresh;
     let ended: DbtRunEnded;
     try {
       ended = await run.server.request<DbtRunEnded>(DBT_RUN_ENDED, params);
@@ -330,7 +407,7 @@ export class DbtRuns implements vscode.Disposable {
     if (action === SHOW_PROBLEMS) await vscode.commands.executeCommand("workbench.actions.view.problems");
     if (action === RUN_AGAIN) {
       const subject: Subject = picked.row.model !== null ? { model: picked.row.model } : { project: true };
-      await this.start(server, picked.row.command, subject);
+      await this.start(server, picked.row.command, subject, picked.row.refresh);
     }
   }
 

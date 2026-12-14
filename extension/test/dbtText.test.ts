@@ -2,13 +2,19 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { test } from "node:test";
 import {
+  BUILD_OPTION_ROWS,
+  BUILD_WITH_OPTIONS_COMMAND,
   DBT_COMMANDS,
   DEFAULT_DOCS_PORT,
   DocsServers,
   PROJECT_TASKS,
   RunLock,
   alreadyRunning,
+  buildKindOf,
   isModifiedKind,
+  optionsOf,
+  readBuildOptions,
+  refreshOf,
   runActions,
   runSteps,
   chooseDbtProgram,
@@ -180,6 +186,7 @@ test("a row of Show Runs is its label, description and command line", () => {
   const row = {
     command: "runModel" as const,
     model: "stg_orders",
+    refresh: "normal" as const,
     label: "Run Model stg_orders",
     description: "built · 14:02",
     detail: "dbt run --select stg_orders",
@@ -264,4 +271,68 @@ test("a run of the modified nodes offers Show Problems only", () => {
   assert.equal(isModifiedKind("buildModel"), false);
   assert.deepEqual(runActions("modifiedBuild"), ["Show Problems"]);
   assert.deepEqual(runActions("runModel"), ["Run Again", "Show Problems"]);
+});
+
+type MenuEntry = { command: string; when?: string; group?: string };
+const MODEL_FILE = "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch";
+
+test("the editor title of a model has Preview Model, Run Model, Test Model and Open Compiled SQL, in that order, each with an icon", () => {
+  const { commands, menus } = manifest().contributes;
+  const icons = new Map<string, string | undefined>(commands.map((entry: { command: string; icon?: string }) => [entry.command, entry.icon]));
+  const title = (menus["editor/title"] as MenuEntry[]).filter((entry) => entry.group?.startsWith("navigation"));
+  const order = (entry: MenuEntry) => Number(entry.group?.split("@")[1]);
+  const shown = title.filter((entry) => entry.when?.includes("resourceExtname == .sql") && entry.when.includes("resourceScheme == file"));
+  const sorted = [...shown].sort((a, b) => order(a) - order(b)).map((entry) => entry.command);
+  assert.deepEqual(sorted, ["dbtS2.previewModel", "dbtS2.runModel", "dbtS2.testModel", "dbtS2.openCompiledSql"]);
+  for (const command of sorted) assert.match(icons.get(command) ?? "", /^\$\([a-z-]+\)$/, command);
+  for (const entry of shown.filter((entry) => entry.command !== "dbtS2.openCompiledSql")) assert.equal(entry.when, MODEL_FILE, entry.command);
+  // The run menu of the editor title keeps the play icon; the buttons beside it are not drawn alike.
+  assert.equal(new Set(sorted.map((command) => icons.get(command))).size, sorted.length);
+  assert.ok(!sorted.some((command) => icons.get(command) === icons.get("dbtS2.buildModel")), "no button looks like Build Model");
+});
+
+test("every command of a model's run menu has an icon, so the button shows the one last chosen as an icon", () => {
+  const { commands, menus } = manifest().contributes;
+  const icons = new Map<string, string | undefined>(commands.map((entry: { command: string; icon?: string }) => [entry.command, entry.icon]));
+  const run = (menus["editor/title/run"] as MenuEntry[]).filter((entry) => entry.when === MODEL_FILE);
+  const order = (entry: MenuEntry) => Number(entry.group?.split("@")[1]);
+  assert.deepEqual(
+    [...run].sort((a, b) => order(a) - order(b)).map((entry) => entry.command),
+    [
+      "dbtS2.buildModel",
+      "dbtS2.buildWithUpstream",
+      "dbtS2.buildWithDownstream",
+      "dbtS2.buildWithBoth",
+      BUILD_WITH_OPTIONS_COMMAND,
+      "dbtS2.runModel",
+      "dbtS2.testModel",
+      "dbtS2.showRuns",
+    ],
+  );
+  for (const entry of run) assert.ok(icons.get(entry.command), entry.command);
+  const palette = new Map<string, string>(menus.commandPalette.map((entry: MenuEntry) => [entry.command, entry.when]));
+  assert.equal(palette.get(BUILD_WITH_OPTIONS_COMMAND), palette.get("dbtS2.buildModel"));
+  const command = commands.find((entry: { command: string }) => entry.command === BUILD_WITH_OPTIONS_COMMAND);
+  assert.deepEqual([command?.category, command?.title], ["dbt S2", "Build with Options…"]);
+});
+
+test("Build with Options picks the build of its neighbours and the refresh, and keeps only what was ticked", () => {
+  assert.deepEqual(BUILD_OPTION_ROWS.map((row) => row.option), ["upstream", "downstream", "fullRefresh"]);
+  assert.deepEqual(BUILD_OPTION_ROWS.map((row) => row.description), ["+model", "model+", "--full-refresh"]);
+  const kinds = [[], ["upstream"], ["downstream"], ["upstream", "downstream"]] as const;
+  assert.deepEqual(
+    kinds.map((picked) => buildKindOf(optionsOf(picked))),
+    ["buildModel", "buildWithUpstream", "buildWithDownstream", "buildWithBoth"],
+  );
+  assert.equal(refreshOf(optionsOf(["fullRefresh"])), "full");
+  assert.equal(refreshOf(optionsOf(["upstream"])), "normal");
+  assert.equal(buildKindOf(optionsOf(["fullRefresh"])), "buildModel");
+  assert.deepEqual(readBuildOptions({ upstream: true, downstream: "yes", fullRefresh: true, extra: 1 }), {
+    upstream: true,
+    downstream: false,
+    fullRefresh: true,
+  });
+  for (const nothing of [undefined, null, "upstream", 7, []]) {
+    assert.deepEqual(readBuildOptions(nothing), { upstream: false, downstream: false, fullRefresh: false });
+  }
 });

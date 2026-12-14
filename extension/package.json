@@ -277,27 +277,38 @@
       {
         "command": "dbtS2.buildWithUpstream",
         "title": "Build with Upstream",
-        "category": "dbt S2"
+        "category": "dbt S2",
+        "icon": "$(run-above)"
       },
       {
         "command": "dbtS2.buildWithDownstream",
         "title": "Build with Downstream",
-        "category": "dbt S2"
+        "category": "dbt S2",
+        "icon": "$(run-below)"
       },
       {
         "command": "dbtS2.buildWithBoth",
         "title": "Build with Both",
-        "category": "dbt S2"
+        "category": "dbt S2",
+        "icon": "$(run-all)"
+      },
+      {
+        "command": "dbtS2.buildWithOptions",
+        "title": "Build with Options…",
+        "category": "dbt S2",
+        "icon": "$(checklist)"
       },
       {
         "command": "dbtS2.runModel",
         "title": "Run Model",
-        "category": "dbt S2"
+        "category": "dbt S2",
+        "icon": "$(play-circle)"
       },
       {
         "command": "dbtS2.testModel",
         "title": "Test Model",
-        "category": "dbt S2"
+        "category": "dbt S2",
+        "icon": "$(beaker)"
       },
       {
         "command": "dbtS2.buildProject",
@@ -307,7 +318,8 @@
       {
         "command": "dbtS2.showRuns",
         "title": "Show Runs",
-        "category": "dbt S2"
+        "category": "dbt S2",
+        "icon": "$(history)"
       },
       {
         "command": "dbtS2.cleanProject",
@@ -494,6 +506,10 @@
           "when": "dbtS2.editorInProject && resourceExtname == .sql"
         },
         {
+          "command": "dbtS2.buildWithOptions",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
           "command": "dbtS2.runModel",
           "when": "dbtS2.editorInProject && resourceExtname == .sql"
         },
@@ -640,6 +656,21 @@
       ],
       "editor/title": [
         {
+          "command": "dbtS2.previewModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
+          "group": "navigation@81"
+        },
+        {
+          "command": "dbtS2.runModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
+          "group": "navigation@82"
+        },
+        {
+          "command": "dbtS2.testModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
+          "group": "navigation@83"
+        },
+        {
           "command": "dbtS2.openCompiledSql",
           "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
           "group": "navigation@90"
@@ -701,14 +732,19 @@
           "group": "dbtS2@4"
         },
         {
-          "command": "dbtS2.runModel",
+          "command": "dbtS2.buildWithOptions",
           "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@5"
         },
         {
-          "command": "dbtS2.testModel",
+          "command": "dbtS2.runModel",
           "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@6"
+        },
+        {
+          "command": "dbtS2.testModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
+          "group": "dbtS2@7"
         },
         {
           "command": "dbtS2.showRuns",
