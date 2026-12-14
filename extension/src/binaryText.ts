@@ -20,6 +20,51 @@ export const DRIVER_PROGRESS_TITLE = "dbt S2: downloading the SingleStore driver
 
 export const DOWNLOAD_PROGRESS_TITLE = "dbt S2: downloading the server and the SingleStore driver";
 
+/** The machine the extension runs on: `process.platform`, `process.arch`, and the glibc of a Linux (none: musl). */
+export interface Machine {
+  os: string;
+  arch: string;
+  glibc: string | undefined;
+}
+
+/** The status bar on a machine no build of the server runs on. */
+export const UNSUPPORTED_STATUS = "$(error) dbt S2 · needs Linux x86-64";
+
+/** The oldest glibc the server's build runs on. */
+export const OLDEST_GLIBC = "2.34";
+
+/** The server is built for Linux on x86-64 with glibc 2.34 or newer: says what this machine is when it is not that. */
+export function machineProblem(machine: Machine): string | undefined {
+  const { os, arch, glibc } = machine;
+  const elsewhere = "Open the folder in WSL, a dev container or over SSH, and dbt S2 runs on the Linux side";
+  const own = "or set dbtS2.server.path to a dbt-s2 built for this machine";
+  if (os === "win32" || os === "darwin") {
+    const name = os === "win32" ? "Windows" : "macOS";
+    return `dbt S2 runs on Linux on x86-64, and this window runs on ${name} (${arch}). ${elsewhere}, ${own}.`;
+  }
+  if (os !== "linux") return `dbt S2 runs on Linux on x86-64, and this window runs on ${os} (${arch}). ${elsewhere}, ${own}.`;
+  if (arch !== "x64") return `dbt S2 runs on Linux on x86-64, and this machine is Linux on ${arch}. Use a machine or container on x86-64, ${own}.`;
+  if (glibc === undefined) {
+    return `The dbt S2 server needs glibc ${OLDEST_GLIBC} or newer, and this Linux has none (musl, as on Alpine). Use a container based on Debian, Ubuntu or RHEL, ${own}.`;
+  }
+  if (olderThan(glibc, OLDEST_GLIBC)) {
+    return `The dbt S2 server needs glibc ${OLDEST_GLIBC} or newer, and this Linux has glibc ${glibc}. Use Debian 12, Ubuntu 22.04, RHEL 9 or newer, ${own}.`;
+  }
+  return undefined;
+}
+
+/** `2.31` is older than `2.34`; a version that is not numbers is taken as new enough. */
+function olderThan(version: string, oldest: string): boolean {
+  const parts = (text: string) => text.split(".").map((part) => Number.parseInt(part, 10));
+  const [have, need] = [parts(version), parts(oldest)];
+  if (have.some(Number.isNaN)) return false;
+  for (let i = 0; i < need.length; i++) {
+    const [a, b] = [have[i] ?? 0, need[i] ?? 0];
+    if (a !== b) return a < b;
+  }
+  return false;
+}
+
 /** Whole percent of the download, held below 100 until the file is checked; unknown without a length. */
 export function downloadPercent(received: number, total: number | undefined): number | undefined {
   if (total === undefined || total <= 0) return undefined;

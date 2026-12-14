@@ -128,7 +128,7 @@ On a clean tree the tab compares with the merge-base of your base branch.
 
 ## Install
 
-The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10). It also works in a dev container, in WSL and over Remote-SSH, from a desktop of any system: the extension runs on the Linux side.
+The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10). It also works in a dev container, in WSL and over Remote-SSH, from a desktop of any system: the extension runs on the Linux side. The Marketplace package names no platform, so that VS Code on Windows or macOS finds it, offers its updates and does not call it *no longer available*; in a window of its own on Windows, macOS, Linux on ARM or a Linux with musl (Alpine) or a glibc older than 2.34, dbt S2 downloads nothing, the status bar reads `dbt S2 · needs Linux x86-64`, and a message says where it runs instead. `dbtS2.server.path` naming a `dbt-s2` built for that machine still works.
 
 Install it from the Visual Studio Code Marketplace: search for *dbt S2* in the Extensions view, or run
 

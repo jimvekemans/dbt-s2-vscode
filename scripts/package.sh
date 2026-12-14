@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Production bundles, then a linux-x64 .vsix.
-#   scripts/package.sh [--mode bundled]  carries the bookworm-built server and the SingleStore driver
+# Production bundles, then a .vsix.
+#   scripts/package.sh [--mode bundled]  carries the bookworm-built server and the SingleStore driver, for linux-x64
 #                                        (run scripts/build-server.sh and scripts/build-driver.sh first)
 #   scripts/package.sh --mode thin       carries neither: extension/binaries.json says what to download
-#                                        (run scripts/release-assets.sh first); this is the Marketplace package
+#                                        (run scripts/release-assets.sh first); this is the Marketplace package.
+#                                        It names no platform: a window on Windows or macOS that runs it on the
+#                                        Linux side looks it up by its own platform, and finds none otherwise.
 # Output: extension/dbt-s2-linux-x64-<version>.vsix, or the file named in PACKAGE_OUT
 set -euo pipefail
 
@@ -79,12 +81,18 @@ else
   cp "${copied[@]/#/$REPO/}" .
   # .vscodeignore without what it lets in of server/, and with what the thin package carries.
   { grep -v '^!server/' .vscodeignore; printf '%s\n' '!LICENSE*' '!CHANGELOG.md' '!THIRD-PARTY-NOTICES.txt' '!binaries.json'; } > "$work/vscodeignore"
-  npx --no-install vsce package --target linux-x64 --no-dependencies --ignoreFile "$work/vscodeignore" --out "$VSIX"
+  npx --no-install vsce package --no-dependencies --ignoreFile "$work/vscodeignore" --out "$VSIX"
 fi
 
 echo "==> contents"
 LIST="$(unzip -Z1 "$VSIX")"
 echo "$LIST"
+platform="$(unzip -p "$VSIX" extension.vsixmanifest | sed -n 's/.*<Identity [^>]*TargetPlatform="\([^"]*\)".*/\1/p')"
+if [ "$MODE" = bundled ]; then
+  [ "$platform" = linux-x64 ] || fail "the bundled package is for \"$platform\", not linux-x64"
+else
+  [ -z "$platform" ] || fail "the thin package names the platform $platform; it must name none"
+fi
 if [ "$MODE" = bundled ]; then
   grep -qx 'extension/server/bin/dbt-s2' <<<"$LIST" || fail "server binary not in the package"
   unzip -Z "$VSIX" extension/server/bin/dbt-s2 | grep -q '^-rwx' || fail "server binary is not executable"

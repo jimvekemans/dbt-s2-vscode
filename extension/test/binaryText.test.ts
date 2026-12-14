@@ -3,7 +3,15 @@ import * as fs from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DownloadError, type FailureKind } from "../src/binaryManager";
-import { DOWNLOAD_COMMAND, downloadPercent, downloadingStatus, driverDownloadProblem, serverDownloadProblem } from "../src/binaryText";
+import {
+  DOWNLOAD_COMMAND,
+  UNSUPPORTED_STATUS,
+  downloadPercent,
+  downloadingStatus,
+  driverDownloadProblem,
+  machineProblem,
+  serverDownloadProblem,
+} from "../src/binaryText";
 
 test("the command is named as the Command Palette shows it", () => {
   assert.equal(DOWNLOAD_COMMAND, "dbt S2: Download Server and SingleStore Driver");
@@ -69,4 +77,39 @@ test("the extension declares the command and the two settings", () => {
   }
   assert.match(properties["dbtS2.server.path"].markdownDescription, /downloaded/);
   assert.match(properties["dbtS2.live.driverPath"].markdownDescription, /downloaded/);
+});
+
+test("Linux on x86-64 with glibc 2.34 or newer is where the server runs: nothing is said", () => {
+  for (const glibc of ["2.34", "2.36", "2.39", "3.0", "2.34.1", "unknown"]) {
+    assert.equal(machineProblem({ os: "linux", arch: "x64", glibc }), undefined, glibc);
+  }
+});
+
+test("a window on Windows or macOS is told to open the folder on the Linux side", () => {
+  assert.equal(
+    machineProblem({ os: "win32", arch: "x64", glibc: undefined }),
+    "dbt S2 runs on Linux on x86-64, and this window runs on Windows (x64). Open the folder in WSL, a dev container or over SSH, and dbt S2 runs on the Linux side, or set dbtS2.server.path to a dbt-s2 built for this machine.",
+  );
+  assert.equal(
+    machineProblem({ os: "darwin", arch: "arm64", glibc: undefined }),
+    "dbt S2 runs on Linux on x86-64, and this window runs on macOS (arm64). Open the folder in WSL, a dev container or over SSH, and dbt S2 runs on the Linux side, or set dbtS2.server.path to a dbt-s2 built for this machine.",
+  );
+  assert.match(machineProblem({ os: "freebsd", arch: "x64", glibc: undefined }) ?? "", /runs on freebsd \(x64\)/);
+});
+
+test("Linux that is not x86-64, musl and an old glibc each say what they are", () => {
+  assert.equal(
+    machineProblem({ os: "linux", arch: "arm64", glibc: "2.36" }),
+    "dbt S2 runs on Linux on x86-64, and this machine is Linux on arm64. Use a machine or container on x86-64, or set dbtS2.server.path to a dbt-s2 built for this machine.",
+  );
+  assert.equal(
+    machineProblem({ os: "linux", arch: "x64", glibc: undefined }),
+    "The dbt S2 server needs glibc 2.34 or newer, and this Linux has none (musl, as on Alpine). Use a container based on Debian, Ubuntu or RHEL, or set dbtS2.server.path to a dbt-s2 built for this machine.",
+  );
+  assert.equal(
+    machineProblem({ os: "linux", arch: "x64", glibc: "2.31" }),
+    "The dbt S2 server needs glibc 2.34 or newer, and this Linux has glibc 2.31. Use Debian 12, Ubuntu 22.04, RHEL 9 or newer, or set dbtS2.server.path to a dbt-s2 built for this machine.",
+  );
+  assert.match(machineProblem({ os: "linux", arch: "x64", glibc: "1.99" }) ?? "", /glibc 1\.99/);
+  assert.equal(UNSUPPORTED_STATUS, "$(error) dbt S2 · needs Linux x86-64");
 });

@@ -62,7 +62,8 @@ export type ServerState =
   /** Fetching the server for the first time; `percent` is unknown until the length is. */
   | { kind: "downloading"; percent: number | undefined }
   | { kind: "running" }
-  | { kind: "missing"; problem: string }
+  /** `unsupported`: no build of the server runs on this machine. */
+  | { kind: "missing"; problem: string; unsupported?: boolean }
   | { kind: "failed"; message: string };
 
 /** What a server needs from all the projects to answer formatting. */
@@ -276,11 +277,14 @@ export class ProjectServer implements vscode.Disposable {
       pathVar: env.PATH,
       isExecutable,
       managed: this.binaries.managedServer(),
+      unsupported: this.binaries.unsupported,
     });
     if (!choice.ok) {
       const problem = this.binaries.damaged ? serverDownloadProblem(this.binaries.damaged) : choice.problem;
-      this.state = { kind: "missing", problem };
+      const unsupported = !this.binaries.damaged && choice.unsupported === true;
+      this.state = { kind: "missing", problem, unsupported };
       this.output.appendLine(`[dbt S2] ${problem}`);
+      if (unsupported) this.binaries.tellUnsupported();
       this.changed.fire(this);
       return;
     }

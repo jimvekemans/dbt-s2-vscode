@@ -8,15 +8,34 @@ import {
   DOWNLOADED,
   DOWNLOAD_PROGRESS_TITLE,
   NOTHING_TO_DOWNLOAD,
+  OLDEST_GLIBC,
   downloadPercent,
   driverDownloadProblem,
+  machineProblem,
   serverDownloadProblem,
+  type Machine,
 } from "./binaryText";
 import type { Projects } from "./projects";
 import { chooseDriver, type DriverChoice, type Managed } from "./serverPath";
 
 export function downloadError(error: unknown): DownloadError {
   return error instanceof DownloadError ? error : new DownloadError("network", (error as Error)?.message ?? String(error));
+}
+
+/** This machine; the glibc from Node's own report, which has none on musl. */
+export function thisMachine(): Machine {
+  let glibc: string | undefined;
+  if (process.platform === "linux") {
+    try {
+      const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: unknown } } | undefined;
+      const found = report?.header?.glibcVersionRuntime;
+      glibc = typeof found === "string" && found !== "" ? found : undefined;
+    } catch {
+      // Without a report the glibc is not known: taken as new enough, and the server says so if it is not.
+      glibc = OLDEST_GLIBC;
+    }
+  }
+  return { os: process.platform, arch: process.arch, glibc };
 }
 
 function isFile(file: string): boolean {
@@ -31,16 +50,19 @@ export class Binaries implements vscode.Disposable {
   private readonly manager: BinaryManager | undefined;
   /** Set when the extension's `binaries.json` could not be used. */
   readonly damaged: DownloadError | undefined;
+  /** Set when no build of the server runs on this machine: what it is, and where dbt S2 runs instead. */
+  readonly unsupported: string | undefined;
   private readonly listeners = new Set<(progress: Progress) => void>();
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(extensionDir: string, storageDir: string, output: vscode.OutputChannel) {
     let manager: BinaryManager | undefined;
     let damaged: DownloadError | undefined;
+    const unsupported = machineProblem(thisMachine());
     try {
       const manifest = loadManifest(extensionDir);
       const target = `${process.platform}-${process.arch}`;
-      if (manifest?.targets[target]) {
+      if (manifest?.targets[target] && unsupported === undefined) {
         manager = new BinaryManager({
           storageDir,
           manifest,
@@ -55,6 +77,17 @@ export class Binaries implements vscode.Disposable {
     }
     this.manager = manager;
     this.damaged = damaged;
+    this.unsupported = unsupported;
+    if (unsupported) output.appendLine(`[dbt S2] ${unsupported}`);
+  }
+
+  private told = false;
+
+  /** Says once a window that dbt S2 cannot run here, and where it runs. */
+  tellUnsupported(): void {
+    if (this.told || this.unsupported === undefined) return;
+    this.told = true;
+    void vscode.window.showWarningMessage(this.unsupported);
   }
 
   private autoDownload(): boolean {
@@ -103,7 +136,9 @@ export class Binaries implements vscode.Disposable {
 
   private async downloadAll(projects: Projects): Promise<void> {
     if (!this.manager) {
-      void (this.damaged ? vscode.window.showErrorMessage(serverDownloadProblem(this.damaged)) : vscode.window.showInformationMessage(NOTHING_TO_DOWNLOAD));
+      if (this.damaged) void vscode.window.showErrorMessage(serverDownloadProblem(this.damaged));
+      else if (this.unsupported) void vscode.window.showWarningMessage(this.unsupported);
+      else void vscode.window.showInformationMessage(NOTHING_TO_DOWNLOAD);
       return;
     }
     let part: "server" | "driver" = "server";

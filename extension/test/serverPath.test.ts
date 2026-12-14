@@ -105,3 +105,21 @@ test("without downloads: the server reports a missing driver itself; with downlo
   const present = chooseDriver({ ...driverBase, managed: { path: "/store/lib/dbt/x.so", autoDownload: false }, isFile: (p) => p === "/store/lib/dbt/x.so" });
   assert.deepEqual(present, { kind: "managed", path: "/store/lib/dbt/x.so", download: false }, "off only stops fetching, not using");
 });
+
+test("on a machine no build runs on, a setting, a bundled binary or PATH still wins, and only then is the machine named", () => {
+  const unsupported = "dbt S2 runs on Linux on x86-64, and this window runs on macOS (arm64).";
+  const none = chooseServerPath({ ...base, setting: "", unsupported, isExecutable: () => false });
+  assert.deepEqual(none, { ok: false, problem: unsupported, unsupported: true });
+  assert.deepEqual(chooseServerPath({ ...base, setting: "/own/dbt-s2", unsupported, isExecutable: (p) => p === "/own/dbt-s2" }), {
+    ok: true,
+    path: "/own/dbt-s2",
+    from: "setting",
+  });
+  assert.deepEqual(chooseServerPath({ ...base, setting: "", unsupported, isExecutable: (p) => p === "/opt/s2/bin/dbt-s2" }), {
+    ok: true,
+    path: "/opt/s2/bin/dbt-s2",
+    from: "path",
+  });
+  const setNowhere = chooseServerPath({ ...base, setting: "/nope/dbt-s2", unsupported, isExecutable: () => false });
+  assert.match(!setNowhere.ok ? setNowhere.problem : "", /dbtS2\.server\.path.*\/nope\/dbt-s2/);
+});

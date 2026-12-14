@@ -6,7 +6,8 @@ export type ServerChoice =
   | { ok: true; path: string; from: "setting" | "bundled" | "path" }
   /** `download`: not on disk yet; fetch it first. */
   | { ok: true; path: string; from: "managed"; download: boolean }
-  | { ok: false; problem: string };
+  /** `unsupported`: no build of the server runs on this machine. */
+  | { ok: false; problem: string; unsupported?: boolean };
 
 /** The copy the extension downloads, when its `binaries.json` has one for this platform. */
 export interface Managed {
@@ -23,6 +24,8 @@ export interface ServerPathInputs {
   pathVar: string | undefined;
   isExecutable: (path: string) => boolean;
   managed?: Managed;
+  /** Why no build of the server runs on this machine; said when nothing else is found. */
+  unsupported?: string;
 }
 
 export function expandPath(raw: string, workspaceDir: string, home: string): string {
@@ -32,7 +35,10 @@ export function expandPath(raw: string, workspaceDir: string, home: string): str
   return path;
 }
 
-/** The setting, else the binary bundled in the extension, else the downloaded one, else `dbt-s2` on PATH. */
+/**
+ * The setting, else the binary bundled in the extension, else the downloaded one, else `dbt-s2` on PATH; on a machine
+ * no build runs on, what it is.
+ */
 export function chooseServerPath(inputs: ServerPathInputs): ServerChoice {
   const setting = inputs.setting?.trim();
   if (setting) {
@@ -52,6 +58,7 @@ export function chooseServerPath(inputs: ServerPathInputs): ServerChoice {
     if (inputs.isExecutable(candidate)) return { ok: true, path: candidate, from: "path" };
   }
   if (managed) return { ok: false, problem: SERVER_NOT_DOWNLOADED };
+  if (inputs.unsupported) return { ok: false, problem: inputs.unsupported, unsupported: true };
   return {
     ok: false,
     problem: "The dbt S2 server (dbt-s2) was not found: it is not bundled with this extension and not on PATH. Set dbtS2.server.path to its location.",
