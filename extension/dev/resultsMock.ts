@@ -1,5 +1,6 @@
 // A stand-in for the VS Code webview API: answers the Results app with golden pages and texts.
-// URL parameters: theme=light|dark|hc, state=<one of STATES below>, bench=1 scrolls the grid and logs frame times.
+// URL parameters: theme=light|dark|hc, state=<one of STATES below>, bench=1 scrolls the grid and logs frame times,
+// binary=text as if dbtS2.live.binaryFormat said text.
 
 import type { PreviewResult } from "../src/generated/PreviewResult";
 import type { ResultCell } from "../src/generated/ResultCell";
@@ -84,6 +85,27 @@ function result(overrides: Partial<PreviewResult>): PreviewResult {
   };
 }
 
+const hexOf = (text: string) => `0x${[...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+
+/** Binary values of every sort: UTF-8 text, a byte that is not UTF-8, control characters, empty, NULL, a long one. */
+const LONG_BINARY = hexOf("A long payload, again and again. ".repeat(60));
+
+function binaries(): ResultPage {
+  const long = LONG_BINARY;
+  const rows: ResultCell[][] = [
+    [hexOf("Hello, SingleStore"), hexOf("héllo wörld ✓"), "0x00"],
+    [hexOf("line one\nline two\ttab"), "0xff48656c6c6f", "0x"],
+    [hexOf("esc\u001b[31m red"), null, hexOf("café")],
+    [{ text: long.slice(0, 2000), length: long.length }, "0xdeadbeef", hexOf("2026-12-15")],
+  ];
+  const columns: ResultColumn[] = [
+    { name: "payload", type: "blob", kind: "binary" },
+    { name: "token", type: "varbinary(64)", kind: "binary" },
+    { name: "code", type: "binary(10)", kind: "binary" },
+  ];
+  return { columns, rows };
+}
+
 const firstLine = (text: string) => text.split("\n")[0];
 const secondLine = (text: string) => text.split("\n").slice(1).join("\n") || null;
 
@@ -118,6 +140,7 @@ const STATES: Record<string, () => ResultsView> = {
     }),
   }),
   traceIcon: () => ({ kind: "result", result: result({ page: generated(37, 7) }) }),
+  binary: () => ({ kind: "result", result: result({ header: "Untitled-1 · line 1 · default · 4 rows · 0.0 s", node: null, model: "Untitled-1", page: binaries() }) }),
   zero: () => ({ kind: "result", result: result({ header: golden("result-header-empty"), model: "stg_payments", page: { columns: probe.columns, rows: [] } }) }),
   incremental: () => ({
     kind: "result",
@@ -269,7 +292,7 @@ let rowLimit = 200;
 const send = (message: ResultsHostMessage) => window.postMessage(message, "*");
 const show = (view: ResultsView) => {
   current = view;
-  send({ type: "view", view, rowLimit, fileChanged: state === "runSelectionChanged", run: 1 });
+  send({ type: "view", view, rowLimit, fileChanged: state === "runSelectionChanged", run: 1, binaryFormat: params.get("binary") === "text" ? "text" : "hex" });
 };
 
 /** One key at a time: React applies each before the next arrives. */
@@ -360,7 +383,8 @@ async function bench(): Promise<void> {
         break;
       case "cellText": {
         const cell = current.kind === "result" ? current.result.page?.rows[message.row]?.[message.column] : undefined;
-        const text = cell && typeof cell === "object" ? cell.text.repeat(Math.ceil(cell.length / cell.text.length)).slice(0, cell.length) : null;
+        const repeated = cell && typeof cell === "object" ? cell.text.repeat(Math.ceil(cell.length / cell.text.length)).slice(0, cell.length) : null;
+        const text = state === "binary" && cell && typeof cell === "object" ? LONG_BINARY : repeated;
         setTimeout(() => send({ type: "cellText", resultId: message.resultId, row: message.row, column: message.column, text }), 150);
         break;
       }

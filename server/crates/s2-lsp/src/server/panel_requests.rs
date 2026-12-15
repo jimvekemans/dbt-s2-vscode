@@ -27,7 +27,12 @@ pub(super) fn answer_command_line(state: &State, request: &Request) -> Answer {
         }
         method::PROJECT_TASK => {
             let params: ProjectTaskParams = parse(request)?;
-            reply(state.dbt.compose_task(state.analysis.as_ref(), params))
+            let profile_target = state.connection.as_ref().and_then(find_target);
+            reply(state.dbt.compose_task(
+                state.analysis.as_ref(),
+                profile_target,
+                params,
+            ))
         }
         other => refuse_unknown_method(other),
     }

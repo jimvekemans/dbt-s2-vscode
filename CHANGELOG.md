@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Clean Up Warehouse.** A new command drops the tables and views you built in the warehouse and keeps those of a grace period, 7 days by default (`dbtS2.cleanup.graceDays`). It runs the project's macro `cleanup_user_models` (`dbtS2.cleanup.macro`) with dbt, as `dbt run-operation cleanup_user_models --args '{keep_younger_than_days: 7}'` plus the target, profiles folder and vars of every run, after a question that names the macro, the target and the days. dbt S2 drops nothing over its own connection, which still needs only SELECT, and passes the macro nothing but the grace period. A macro that takes no `keep_younger_than_days` is refused with the reason.
+- **A cleanup macro when the project has none.** *Clean Up Warehouse* then offers to write one in `macros/utils/cleanup_user_models.sql`, never over a file, opens it, and runs nothing until you ask again. It drops what your account created and what starts with the target's schema and `_`, in the databases the project builds in, older than the grace period, views first. A target without a prefix (its schema empty, `none` or `null`, or its database) drops nothing, a table another account created is never dropped, whatever its name, and `dry_run: true` lists what would go.
+- **Binary values as hex or as text.** The Results panel shows `BINARY`, `VARBINARY` and `BLOB` values in hex as before, and the new button in a binary column's header (or *Show as text* in the detail pane) shows that column as UTF-8 text for the session; `dbtS2.live.binaryFormat: text` starts every binary column as text. Bytes that are not UTF-8 read `�` and control characters their picture (`␀`). Copy and *Save as CSV* take each column as it is shown.
+- The language server's `dbtS2/projectTask` takes `cleanUpWarehouse`, with `cleanupMacro` and `graceDays`, and answers with `detail`, `refusal` and `newMacro` beside the question.
+
 ## 1.2.2
 
 - **The platform check no longer calls a glibc Linux musl.** VS Code's server runtime can leave the glibc version out of what Node reports, and 1.2.1 then said `this Linux has none (musl, as on Alpine)` in a dev container with glibc 2.39, and started no server. Musl is now found by its loader (`/lib/ld-musl-*.so.1`), and a glibc that is not named is taken as new enough.

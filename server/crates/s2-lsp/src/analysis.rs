@@ -1,6 +1,8 @@
 //! The immutable snapshot the main thread answers from: the indexed project plus
 //! per-file position indexes, built lazily on first use.
 
+mod folders;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -761,13 +763,6 @@ impl ProjectIndex {
     /// The text of a model's template as it was read for this index.
     pub fn find_template(&self, node: &NodeId) -> Option<&str> {
         self.templates.get(node).map(String::as_str)
-    }
-
-    /// Where packages are installed, project-relative.
-    pub fn packages_folder(&self) -> Option<&Path> {
-        self.folders
-            .as_ref()
-            .map(|folders| folders.packages.as_path())
     }
 
     pub fn has_macro(&self, name: &str) -> bool {

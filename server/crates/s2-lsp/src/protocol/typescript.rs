@@ -66,6 +66,7 @@ const PAYLOAD_TYPES: &[Export] = &[
     NodeOfFileParams::export_all,
     ProjectTaskParams::export_all,
     ProjectTaskLine::export_all,
+    NewMacroFile::export_all,
     NodeOfFile::export_all,
     ChunkPlanView::export_all,
     ExplainRuleParams::export_all,

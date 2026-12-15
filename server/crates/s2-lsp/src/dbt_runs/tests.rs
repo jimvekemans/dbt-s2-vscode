@@ -159,8 +159,136 @@ fn compose_task(state: &DbtRunState, task: ProjectTaskKind) -> ProjectTaskLine {
     let params = ProjectTaskParams {
         task,
         docs_port: Some(9001),
+        cleanup_macro: None,
+        grace_days: None,
     };
-    state.compose_task(None, params)
+    state.compose_task(None, None, params)
+}
+
+/// The cleanup's line, as the project's macros say: `parameters` of the macro, `None`
+/// for none, and no lookup at all while the project is not read.
+fn compose_cleanup(
+    state: &DbtRunState,
+    lookup: Option<tasks::MacroLookup>,
+    macro_name: Option<&str>,
+) -> ProjectTaskLine {
+    let params = ProjectTaskParams {
+        task: ProjectTaskKind::CleanUpWarehouse,
+        docs_port: None,
+        cleanup_macro: macro_name.map(str::to_string),
+        grace_days: Some(14),
+    };
+    let mut line = state.compose_task(None, None, params.clone());
+    let ask = tasks::CleanupAsk {
+        lookup,
+        profile_target: Some("live".to_string()),
+        cleanup: s2_dbt::read_cleanup(
+            params.cleanup_macro.as_deref(),
+            params.grace_days,
+        ),
+    };
+    line.question = None;
+    line.refusal = None;
+    state.prepare_cleanup(&mut line, ask);
+    line
+}
+
+fn lookup(parameters: Option<&[&str]>) -> tasks::MacroLookup {
+    tasks::MacroLookup {
+        parameters: parameters.map(strings),
+        folder: PathBuf::from("macros"),
+    }
+}
+
+#[test]
+fn the_cleanup_asks_with_the_target_the_macro_and_the_days() {
+    let cache = make_cache("task-cleanup");
+    let mut state = make_state(&cache);
+    state.target = Some("dev".to_string());
+    let header = ["keep_younger_than_days=0", "dry_run=false"];
+    let line = compose_cleanup(&state, Some(lookup(Some(&header))), None);
+    assert_eq!(line.title, "Clean Up Warehouse");
+    assert_eq!(
+        line.command_line,
+        "dbt run-operation cleanup_user_models --args '{keep_younger_than_days: 14}' --target dev"
+    );
+    assert_eq!(
+        line.question.as_deref(),
+        Some("Run cleanup_user_models of shop on target dev?")
+    );
+    let detail = line.detail.expect("a detail under the question");
+    assert!(detail.contains("keep_younger_than_days: 14"), "{detail}");
+    assert_eq!((line.refusal, line.new_macro), (None, None));
+    // Without a target setting the question names the one live mode found.
+    state.target = None;
+    let line = compose_cleanup(&state, Some(lookup(Some(&header))), None);
+    assert_eq!(
+        line.question.as_deref(),
+        Some("Run cleanup_user_models of shop on target live?")
+    );
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn the_cleanup_refuses_what_it_cannot_pass_or_see() {
+    let cache = make_cache("task-cleanup-refused");
+    let state = make_state(&cache);
+    let refused = |line: ProjectTaskLine| {
+        assert_eq!((&line.question, &line.new_macro), (&None, &None));
+        line.refusal.expect("a refusal")
+    };
+    let not_read = refused(compose_cleanup(&state, None, None));
+    assert!(
+        not_read.starts_with("dbt S2 is still reading shop."),
+        "{not_read}"
+    );
+    let no_days = refused(compose_cleanup(&state, Some(lookup(Some(&["days"]))), None));
+    assert!(
+        no_days
+            .starts_with("cleanup_user_models of shop takes no keep_younger_than_days"),
+        "{no_days}"
+    );
+    let flag = refused(compose_cleanup(&state, Some(lookup(None)), Some("--help")));
+    assert!(
+        flag.starts_with("dbtS2.cleanup.macro holds no macro name"),
+        "{flag}"
+    );
+    // The command line never takes a name that is not plain.
+    let line = compose_cleanup(&state, Some(lookup(None)), Some("--help"));
+    assert!(!line.arguments.iter().any(|argument| argument == "--help"));
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn a_project_without_the_macro_is_offered_a_new_file_under_its_macro_folder() {
+    let cache = make_cache("task-cleanup-offer");
+    let state = make_state(&cache);
+    let mut found = lookup(None);
+    found.folder = PathBuf::from("dbt_macros");
+    let line = compose_cleanup(&state, Some(found), Some("drop_my_tables"));
+    assert_eq!((line.question, line.refusal), (None, None));
+    let offer = line.new_macro.expect("an offer");
+    assert_eq!(offer.shown, "dbt_macros/utils/drop_my_tables.sql");
+    assert_eq!(
+        Path::new(&offer.path),
+        state.root.join("dbt_macros/utils/drop_my_tables.sql")
+    );
+    assert_eq!(
+        offer.question,
+        "shop defines no macro drop_my_tables. Create it in dbt_macros/utils/drop_my_tables.sql?"
+    );
+    assert!(
+        offer
+            .detail
+            .contains("; what was built in the last 14 days stays."),
+        "{}",
+        offer.detail
+    );
+    assert!(offer.text.contains(
+        "{% macro drop_my_tables(keep_younger_than_days=7, dry_run=false) %}"
+    ));
+    assert!(!offer.text.contains("cleanup_user_models"));
+    let _ = std::fs::remove_dir_all(&cache);
 }
 
 #[test]

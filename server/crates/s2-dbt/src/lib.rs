@@ -7,6 +7,7 @@
 //! The texts the user reads come from [`write_lens`], [`write_end_message`] and the
 //! rows of [`RunEntry`].
 
+mod cleanup;
 mod command;
 mod files;
 mod message;
@@ -16,6 +17,12 @@ mod task;
 mod text;
 mod yaml_place;
 
+pub use cleanup::{
+    Cleanup, CleanupRefusal, DEFAULT_CLEANUP_MACRO, DEFAULT_GRACE_DAYS,
+    GRACE_PARAMETER, MOST_GRACE_DAYS, check_cleanup_macro, compose_cleanup_operation,
+    read_cleanup, write_cleanup_macro, write_cleanup_offer, write_cleanup_question,
+    write_cleanup_refusal,
+};
 pub use command::{
     DbtCommand, MOST_NAMED_NODES, ModifiedScope, ModifiedStep, ModifiedVerb,
     ProjectSettings, Refresh, RunChoice, SelectionFlags, StateFlags, StateMode,

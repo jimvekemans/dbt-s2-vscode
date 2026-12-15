@@ -3,12 +3,14 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { ResultPage } from "../../generated/ResultPage";
-import { cellView, columnWidths, type CellRange } from "../../results";
+import { cellView, columnWidths, type BinaryFormat, type CellRange } from "../../results";
 
 export const ROW_HEIGHT = 22;
 const HEAD_HEIGHT = 38;
 const OVERSCAN_ROWS = 6;
 const OVERSCAN_PX = 200;
+/** Room for the button that switches a binary column between hex and text. */
+const FORMAT_BUTTON_PX = 30;
 
 export interface CellPos {
   row: number;
@@ -16,7 +18,10 @@ export interface CellPos {
 }
 
 interface Props {
+  /** As it is shown: each binary column in its format. */
   page: ResultPage;
+  /** The page as the result holds it: a new one scrolls back to the start, a column shown in another format does not. */
+  source: ResultPage;
   /** Prefix of element ids, unique per result. */
   idPrefix: string;
   focus: CellPos | null;
@@ -27,6 +32,9 @@ interface Props {
   onClose(): boolean;
   onTrace(col: number): void;
   onCopy(range: CellRange): void;
+  /** How a binary column is shown; asked of binary columns only. */
+  formatOf(col: number): BinaryFormat;
+  onFormat(col: number): void;
 }
 
 export function rangeOf(a: CellPos | null, b: CellPos | null): CellRange | undefined {
@@ -51,7 +59,10 @@ export const Grid = memo(function Grid(props: Props) {
   const rows = page.rows.length;
   const cols = page.columns.length;
   // Room for the trace icon.
-  const widths = useMemo(() => columnWidths(page).map((w) => (canTrace ? w + 20 : w)), [page, canTrace]);
+  const widths = useMemo(
+    () => columnWidths(page).map((w, c) => w + (canTrace ? 20 : 0) + (page.columns[c].kind === "binary" ? FORMAT_BUTTON_PX : 0)),
+    [page, canTrace],
+  );
   const offsets = useMemo(() => {
     const out: number[] = [];
     let x = 0;
@@ -97,7 +108,7 @@ export const Grid = memo(function Grid(props: Props) {
   }, [measure]);
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0, left: 0 });
-  }, [page]);
+  }, [props.source]);
 
   const firstRow = Math.max(0, Math.floor(scroll.top / ROW_HEIGHT) - OVERSCAN_ROWS);
   const lastRow = Math.min(rows - 1, Math.ceil((scroll.top + scroll.height) / ROW_HEIGHT) + OVERSCAN_ROWS);
@@ -266,18 +277,37 @@ export const Grid = memo(function Grid(props: Props) {
           {visibleCols.map((c) => {
             const column = page.columns[c];
             const isFocus = focus?.row === -1 && focus.col === c;
+            const binary = column.kind === "binary";
+            const format = binary ? props.formatOf(c) : "hex";
+            const switchTo = format === "hex" ? "text (UTF-8)" : "hex";
             return (
               <div
                 key={c}
                 id={cellId(-1, c)}
                 role="columnheader"
                 aria-colindex={c + 1}
-                className={`head-cell align-${column.kind === "number" ? "right" : "left"}${isFocus ? " focused" : ""}${canTrace ? " traceable" : ""}`}
+                className={`head-cell align-${column.kind === "number" ? "right" : "left"}${isFocus ? " focused" : ""}${canTrace ? " traceable" : ""}${binary ? " formattable" : ""}`}
                 style={{ left: offsets[c], width: widths[c] }}
-                title={`${column.name} (${column.type})`}
+                title={`${column.name} (${column.type}${binary ? `, shown as ${format}` : ""})`}
               >
                 <span className="head-name">{column.name}</span>
                 <span className="head-type">{column.type}</span>
+                {binary && (
+                  <button
+                    className="format-button"
+                    tabIndex={-1}
+                    aria-pressed={format === "text"}
+                    title={`Show ${column.name} as ${switchTo}`}
+                    aria-label={`Show ${column.name} as text`}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      props.onFormat(c);
+                    }}
+                  >
+                    {format === "hex" ? "0x" : "abc"}
+                  </button>
+                )}
                 {canTrace && (
                   <button
                     className="trace-button"

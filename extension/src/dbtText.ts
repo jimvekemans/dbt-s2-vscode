@@ -84,9 +84,46 @@ export const PROJECT_TASKS: ProjectTaskEntry[] = [
   { id: "dbtS2.cleanProject", task: "cleanProject", title: "Clean Project" },
   { id: "dbtS2.generateDocs", task: "generateDocs", title: "Generate dbt Docs" },
   { id: "dbtS2.openDocs", task: "openDocs", title: "Open dbt Docs" },
+  { id: "dbtS2.cleanUpWarehouse", task: "cleanUpWarehouse", title: "Clean Up Warehouse" },
 ];
 
 export const CLEAN_PROJECT_BUTTON = "Clean Project";
+export const CLEAN_UP_WAREHOUSE_BUTTON = "Run Cleanup";
+export const CREATE_MACRO_BUTTON = "Create Macro";
+
+/** The button of the question before a project task. */
+export function taskButton(task: ProjectTaskKind): string {
+  return task === "cleanUpWarehouse" ? CLEAN_UP_WAREHOUSE_BUTTON : CLEAN_PROJECT_BUTTON;
+}
+
+export const DEFAULT_GRACE_DAYS = 7;
+export const MOST_GRACE_DAYS = 3650;
+
+/** `dbtS2.cleanup.graceDays`: a whole number of days from 0 to ten years; anything else is the default. */
+export function readGraceDays(value: unknown): number {
+  const usable = typeof value === "number" && Number.isInteger(value) && value >= 0;
+  return usable ? Math.min(value, MOST_GRACE_DAYS) : DEFAULT_GRACE_DAYS;
+}
+
+/** `dbtS2.cleanup.macro` as the server takes it: empty is the default macro, and the server says what it refuses. */
+export function readCleanupMacro(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+/** After a cleanup that ended well: dbt S2 does not know what the macro dropped, its terminal does. */
+export function cleanupEnded(macro: string): string {
+  return `Clean Up Warehouse ended: the terminal shows what ${macro} dropped.`;
+}
+
+/** After the macro file was written: nothing ran yet. */
+export function macroWritten(shown: string): string {
+  return `dbt S2 wrote ${shown} and dropped nothing. Read it, then run Clean Up Warehouse again.`;
+}
+
+/** A file was there already, so it was opened and not written. */
+export function macroAlreadyThere(shown: string): string {
+  return `${shown} is already there, so dbt S2 did not write it. It is open: once it defines the macro, run Clean Up Warehouse again.`;
+}
 export const GENERATE_DOCS_BUTTON = "Generate dbt Docs";
 export const OPEN_DOCS_BUTTON = "Open dbt Docs";
 export const OPEN_ANYWAY_BUTTON = "Open It";

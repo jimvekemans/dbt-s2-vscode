@@ -3,4 +3,4 @@
 /**
  * The commands of dbt that build nothing.
  */
-export type ProjectTaskKind = "cleanProject" | "generateDocs" | "openDocs";
+export type ProjectTaskKind = "cleanProject" | "generateDocs" | "openDocs" | "cleanUpWarehouse";

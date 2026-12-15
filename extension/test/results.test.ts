@@ -6,6 +6,9 @@ import type { PreviewResult } from "../src/generated/PreviewResult";
 import type { ResultPage } from "../src/generated/ResultPage";
 import { goLiveParams } from "../src/liveText";
 import {
+  binaryAsText,
+  byteCount,
+  bytesOfHex,
   cellView,
   columnWidths,
   elapsedText,
@@ -16,8 +19,11 @@ import {
   panelHeader,
   parseResultsMessage,
   prettyJson,
+  readBinaryFormat,
   runningText,
   previewHint,
+  showCell,
+  showPage,
   sqlPreamble,
   toCsv,
   toMarkdown,
@@ -120,7 +126,8 @@ test("csv_quotes_as_rfc_4180_and_keeps_null_apart_from_empty", () => {
   );
   assert.equal(toCsv({ columns: page.columns, rows: [] }), '"name, full",n,note\r\n');
   assert.equal(toCsv(probe).split("\r\n").length - 2, probe.rows.length);
-  assert.deepEqual(parseResultsMessage({ type: "saveCsv" }), { type: "saveCsv" });
+  assert.deepEqual(parseResultsMessage({ type: "saveCsv" }), { type: "saveCsv", textColumns: [] });
+  assert.deepEqual(parseResultsMessage({ type: "saveCsv", textColumns: [2, -1, "3", 4.5, 0] }), { type: "saveCsv", textColumns: [2, 0] }, "indexes only");
 });
 
 test("duplicate_and_odd_column_names_work", () => {
@@ -249,4 +256,71 @@ test("the_trace_icon_posts_the_column_index", () => {
   assert.deepEqual(parseResultsMessage({ type: "trace", column: 3 }), { type: "trace", column: 3 });
   assert.equal(parseResultsMessage({ type: "trace", column: "order_id" }), undefined, "an index, never a name");
   assert.equal(parseResultsMessage({ type: "trace", column: -1 }), undefined);
+});
+
+const hexOf = (text: string) => `0x${Buffer.from(text, "utf8").toString("hex")}`;
+
+test("a binary value reads as its bytes, and as UTF-8 text", () => {
+  assert.deepEqual([...(bytesOfHex("0x00ff7A") ?? [])], [0, 255, 122]);
+  assert.deepEqual([...(bytesOfHex("0x") ?? [1])], []);
+  assert.deepEqual([...(bytesOfHex("0x4142f") ?? [])], [0x41, 0x42], "a half byte of a cut value is left out");
+  for (const notHex of ["4142", "0x41 42", "0xzz", "", "NULL"]) assert.equal(bytesOfHex(notHex), undefined, notHex);
+  assert.equal(byteCount("0x414243".length), 3);
+  assert.equal(byteCount(2), 0);
+  assert.equal(binaryAsText(hexOf("Hello, SingleStore"), true), "Hello, SingleStore");
+  assert.equal(binaryAsText(hexOf("héllo wörld ✓ 😀"), true), "héllo wörld ✓ 😀");
+  assert.equal(binaryAsText("0xff48", true), "\ufffdH", "a byte that is not UTF-8");
+  assert.equal(binaryAsText(hexOf("line\nnext\ttab\r"), true), "line\nnext\ttab\r", "tab and line breaks stay, for the grid to mark");
+  assert.equal(binaryAsText("0x001b7f", true), "\u2400\u241b\u2421", "control characters as their pictures");
+  assert.equal(binaryAsText(hexOf("\ufeffBOM"), true), "\ufeffBOM", "a byte order mark stays");
+  // The start of a longer value may end inside a character: its bytes are left out, not shown as a broken one.
+  const cut = hexOf("ab✓").slice(0, -2);
+  assert.equal(binaryAsText(cut, false), "ab");
+  assert.equal(binaryAsText(cut, true), "ab\ufffd");
+  assert.equal(binaryAsText("text", true), undefined);
+});
+
+test("a binary column is shown as hex or as text; the others never change", () => {
+  const page: ResultPage = {
+    columns: [
+      { name: "payload", type: "blob", kind: "binary" },
+      { name: "token", type: "varbinary(8)", kind: "binary" },
+      { name: "note", type: "text", kind: "text" },
+    ],
+    rows: [
+      [hexOf("Hi"), hexOf("tab\there"), "0x4869"],
+      [null, "0x", { text: "0x41", length: 4 }],
+      [{ text: hexOf("ab✓").slice(0, -2), length: 12 }, "not hex", ""],
+    ],
+  };
+  assert.equal(showPage(page, () => "hex"), page, "all hex: the same page");
+  const shown = showPage(page, (column) => (column.name === "payload" ? "text" : "hex"));
+  assert.deepEqual(
+    shown.rows.map((row) => row[0]),
+    ["Hi", null, { text: "ab", length: 12 }],
+  );
+  assert.deepEqual(
+    shown.rows.map((row) => row.slice(1)),
+    page.rows.map((row) => row.slice(1)),
+    "a hex column and a text column stay",
+  );
+  const all = showPage(page, () => "text");
+  assert.equal(all.rows[2][2], "", "a text column is never read as hex");
+  assert.equal(all.rows[0][2], "0x4869", "even when it holds 0x…");
+  assert.equal(all.rows[1][1], "");
+  assert.equal(showCell("not hex", "text"), "not hex");
+  assert.deepEqual(cellView(all.rows[1][1], "binary"), { text: "empty", look: "empty", align: "left", shortened: false });
+  assert.equal(cellView(all.rows[0][1], "binary").text, "tab⇥here");
+  // Copy and Save as CSV take the page as it is shown.
+  assert.equal(toTsv(all).split("\n")[1], "Hi\ttab\\there\t0x4869");
+  assert.equal(toCsv(all).split("\r\n")[1], "Hi,tab\there,0x4869");
+});
+
+test("the binary format setting is hex unless it says text", () => {
+  const manifest = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8"));
+  const setting = manifest.contributes.configuration.properties["dbtS2.live.binaryFormat"];
+  assert.deepEqual(setting.enum, ["hex", "text"]);
+  assert.equal(setting.default, "hex");
+  assert.equal(readBinaryFormat("text"), "text");
+  for (const other of ["hex", "Text", "base64", undefined, 1]) assert.equal(readBinaryFormat(other), "hex");
 });

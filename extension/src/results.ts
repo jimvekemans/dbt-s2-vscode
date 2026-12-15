@@ -12,6 +12,14 @@ import type { RunView } from "./scratchRun";
 
 export const ROW_LIMITS = [50, 200, 1000, 5000] as const;
 
+/** How a binary value is shown: `0x48656c6c6f`, or the bytes read as UTF-8. */
+export type BinaryFormat = "hex" | "text";
+
+/** `dbtS2.live.binaryFormat`; anything else is hex. */
+export function readBinaryFormat(value: unknown): BinaryFormat {
+  return value === "text" ? "text" : "hex";
+}
+
 /** The title of the disabled Rerun of a run of a selection. */
 export const RERUN_FILE_CHANGED = "The file changed since this run. Press Shift+Enter to run again.";
 
@@ -29,7 +37,7 @@ export type ResultsHostMessage =
    * `fileChanged`: the file of a run of a selection changed since it ran, so it cannot be run again as it was. `run`: the
    * run the view belongs to, so that Cancel knows the run it was chosen in.
    */
-  | { type: "view"; view: ResultsView; rowLimit: number; fileChanged: boolean; run: number }
+  | { type: "view"; view: ResultsView; rowLimit: number; fileChanged: boolean; run: number; binaryFormat: BinaryFormat }
   | { type: "cellText"; resultId: number; row: number; column: number; text: string | null; error?: string };
 
 /** A view of a run or statement that still goes on. */
@@ -50,7 +58,8 @@ export type ResultsWebviewMessage =
   | { type: "rowLimit"; rowLimit: number }
   | { type: "variant"; variant: RenderVariantName }
   | { type: "copy"; text: string; what: string }
-  | { type: "saveCsv" }
+  /** `textColumns`: the binary columns shown as text, by index. */
+  | { type: "saveCsv"; textColumns: number[] }
   | { type: "trace"; column: number }
   | { type: "cellText"; resultId: number; row: number; column: number }
   | { type: "openEntry"; index: number };
@@ -68,8 +77,9 @@ export function parseResultsMessage(raw: unknown): ResultsWebviewMessage | undef
     case "goLive":
     case "openSql":
     case "bookmark":
-    case "saveCsv":
       return { type: msg.type };
+    case "saveCsv":
+      return { type: "saveCsv", textColumns: Array.isArray(msg.textColumns) ? msg.textColumns.filter(isIndex) : [] };
     case "rowLimit":
       return ROW_LIMITS.includes(msg.rowLimit as (typeof ROW_LIMITS)[number]) ? { type: "rowLimit", rowLimit: msg.rowLimit as number } : undefined;
     case "variant":
@@ -196,6 +206,53 @@ export function cellView(cell: ResultCell, kind: CellKind): CellView {
 export function cellPlain(cell: ResultCell): string | null {
   if (cell === null || typeof cell === "string") return cell;
   return `${cell.text}…`;
+}
+
+// Binary values
+
+/** The bytes of `0x…` text; undefined for any other text. A half byte at the end, of a value that was cut, is left out. */
+export function bytesOfHex(text: string): Uint8Array | undefined {
+  if (!/^0x[0-9a-fA-F]*$/.test(text)) return undefined;
+  const bytes = new Uint8Array((text.length - 2) >> 1);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(text.slice(2 + 2 * i, 4 + 2 * i), 16);
+  return bytes;
+}
+
+/** How many bytes `0x…` text of this many characters stands for. */
+export function byteCount(hexLength: number): number {
+  return Math.max(0, (hexLength - 2) >> 1);
+}
+
+/** Control characters other than tab and line breaks, as their pictures (`␀`, `␛`, `␡`): visible, and safe to copy. */
+function pictureControls(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, (found) =>
+    found === "\u007f" ? "\u2421" : String.fromCharCode(0x2400 + found.charCodeAt(0)),
+  );
+}
+
+/**
+ * `0x…` read as UTF-8: a byte that is not UTF-8 is `\ufffd`. `whole` is false for the start of a longer value, whose last
+ * character may be cut: its bytes are left out. Undefined for text that is not `0x…`.
+ */
+export function binaryAsText(hex: string, whole: boolean): string | undefined {
+  const bytes = bytesOfHex(hex);
+  if (bytes === undefined) return undefined;
+  return pictureControls(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes, { stream: !whole }));
+}
+
+/** A binary cell as `format` shows it; a cell that is not `0x…` stays as it is. */
+export function showCell(cell: ResultCell, format: BinaryFormat): ResultCell {
+  if (format === "hex" || cell === null) return cell;
+  if (typeof cell === "string") return binaryAsText(cell, true) ?? cell;
+  const text = binaryAsText(cell.text, false);
+  return text === undefined ? cell : { text, length: cell.length };
+}
+
+/** The page as the panel shows it: each binary column in its format. The same page when every one is hex. */
+export function showPage(page: ResultPage, formatOf: (column: ResultColumn, index: number) => BinaryFormat): ResultPage {
+  const asText = page.columns.map((column, index) => column.kind === "binary" && formatOf(column, index) === "text");
+  if (!asText.includes(true)) return page;
+  return { columns: page.columns, rows: page.rows.map((row) => row.map((cell, index) => (asText[index] ? showCell(cell, "text") : cell))) };
 }
 
 /** Re-indents JSON text without reading its numbers into floats. Not JSON: unchanged. */

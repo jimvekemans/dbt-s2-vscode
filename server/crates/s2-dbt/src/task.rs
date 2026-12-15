@@ -1,5 +1,7 @@
-//! The commands of dbt that build nothing: clean, and the docs site.
+//! The commands of dbt that build nothing: clean, the docs site, and the cleanup of the
+//! warehouse by a macro of the project.
 
+use crate::cleanup::{Cleanup, compose_cleanup_operation};
 use crate::command::{ProjectSettings, SelectionFlags, compose_selection_arguments};
 
 /// Where `dbt docs serve` listens: this machine only.
@@ -10,6 +12,8 @@ pub enum ProjectTask {
     Clean,
     DocsGenerate,
     DocsServe,
+    /// `dbt run-operation` of the project's cleanup macro.
+    CleanUpWarehouse,
 }
 
 /// The port `dbt docs serve` listens on.
@@ -28,6 +32,7 @@ pub struct TaskRequest<'a> {
     pub task: ProjectTask,
     pub settings: &'a ProjectSettings,
     pub docs_port: DocsPort,
+    pub cleanup: &'a Cleanup,
 }
 
 /// The folders `clean-targets` of `dbt_project.yml` lists.
@@ -39,10 +44,11 @@ pub enum CleanTargets {
 }
 
 impl ProjectTask {
-    pub const ALL: [ProjectTask; 3] = [
+    pub const ALL: [ProjectTask; 4] = [
         ProjectTask::Clean,
         ProjectTask::DocsGenerate,
         ProjectTask::DocsServe,
+        ProjectTask::CleanUpWarehouse,
     ];
 
     pub fn title(self) -> &'static str {
@@ -50,6 +56,7 @@ impl ProjectTask {
             ProjectTask::Clean => "Clean Project",
             ProjectTask::DocsGenerate => "Generate dbt Docs",
             ProjectTask::DocsServe => "Open dbt Docs",
+            ProjectTask::CleanUpWarehouse => "Clean Up Warehouse",
         }
     }
 
@@ -59,28 +66,38 @@ impl ProjectTask {
             ProjectTask::Clean => (None, "clean"),
             ProjectTask::DocsGenerate => (Some("docs"), "generate"),
             ProjectTask::DocsServe => (Some("docs"), "serve"),
+            ProjectTask::CleanUpWarehouse => (None, "run-operation"),
         }
     }
 }
 
-/// The arguments after the program: the task's words, the project settings, and for
-/// the docs server where it listens. Nothing of `dbtS2.dbt.buildArgs`: those are for
-/// the runs that build.
+/// The arguments after the program: the task's words, the macro and its arguments for
+/// the cleanup, the project settings, and for the docs server where it listens. Nothing
+/// of `dbtS2.dbt.buildArgs`: those are for the runs that build.
 pub fn compose_task_arguments(request: &TaskRequest) -> Vec<String> {
     let (group, subcommand) = request.task.words();
-    let with_settings = compose_selection_arguments(
+    let mut with_settings = compose_selection_arguments(
         subcommand,
         &SelectionFlags::default(),
         request.settings,
         &[],
-    );
-    let listening = match request.task {
-        ProjectTask::DocsServe => write_listening_flags(request.docs_port),
-        ProjectTask::Clean | ProjectTask::DocsGenerate => Vec::new(),
+    )
+    .into_iter();
+    let verb = with_settings.next();
+    let (operation, listening) = match request.task {
+        ProjectTask::DocsServe => {
+            (Vec::new(), write_listening_flags(request.docs_port))
+        }
+        ProjectTask::CleanUpWarehouse => {
+            (compose_cleanup_operation(request.cleanup), Vec::new())
+        }
+        ProjectTask::Clean | ProjectTask::DocsGenerate => (Vec::new(), Vec::new()),
     };
     group
         .map(str::to_string)
         .into_iter()
+        .chain(verb)
+        .chain(operation)
         .chain(with_settings)
         .chain(listening)
         .collect()

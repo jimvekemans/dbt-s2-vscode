@@ -1,25 +1,34 @@
-// Clean Project, Generate dbt Docs and Open dbt Docs: the commands of dbt that build nothing.
-// The server composes each command line; dbt's own docs server is shown in an editor tab.
+// Clean Project, Generate dbt Docs, Open dbt Docs and Clean Up Warehouse: the commands of dbt that build nothing.
+// The server composes each command line; dbt's own docs server is shown in an editor tab, and the cleanup's macro
+// is offered as a new file of the project when it has none.
 
+import * as fs from "node:fs";
 import * as http from "node:http";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import type { DbtRuns } from "./dbtRun";
 import {
+  CREATE_MACRO_BUTTON,
   DocsServers,
   GENERATE_DOCS_BUTTON,
   OPEN_ANYWAY_BUTTON,
   OPEN_DOCS_BUTTON,
   PROJECT_TASKS,
   addressTaken,
+  cleanupEnded,
   docsGenerated,
   docsNotAnswering,
   docsServerEnded,
+  macroAlreadyThere,
+  macroWritten,
   noDocsYet,
   waitUntil,
 } from "./dbtText";
+import type { NewMacroFile } from "./generated/NewMacroFile";
 import type { ProjectTaskKind } from "./generated/ProjectTaskKind";
 import type { ProjectServer, Projects } from "./projects";
 import { errorText } from "./reportDocuments";
+import { writeNewFile } from "./rulesText";
 
 const READY_TRIES = 50;
 const READY_PAUSE_MS = 300;
@@ -65,6 +74,7 @@ export class ProjectTasks implements vscode.Disposable {
 
   private async start(server: ProjectServer, task: ProjectTaskKind): Promise<void> {
     if (task === "openDocs") return this.openDocs(server);
+    if (task === "cleanUpWarehouse") return this.cleanUp(server);
     const exitCode = await this.runs.runTask(server, task);
     if (task !== "generateDocs" || exitCode !== 0) return;
     const answer = await vscode.window.showInformationMessage(docsGenerated(server.name), OPEN_DOCS_BUTTON);
@@ -94,6 +104,27 @@ export class ProjectTasks implements vscode.Disposable {
     if (ready) return this.show(url);
     const stillRuns = this.serving.has(server.projectDir);
     void vscode.window.showErrorMessage(stillRuns ? docsNotAnswering(url, (READY_TRIES * READY_PAUSE_MS) / 1000) : docsServerEnded(url));
+  }
+
+  /**
+   * Runs the project's cleanup macro with dbt, after the question that names it, the target and the days. A project
+   * without the macro is offered dbt S2's, as a new file that is opened for reading: nothing runs then.
+   */
+  private async cleanUp(server: ProjectServer): Promise<void> {
+    const line = await this.runs.composeTask(server, "cleanUpWarehouse");
+    if (line.newMacro !== null) return this.offerMacro(line.newMacro);
+    const exitCode = await this.runs.runTask(server, "cleanUpWarehouse", line);
+    if (exitCode === 0) void vscode.window.showInformationMessage(cleanupEnded(line.arguments[1] ?? "the macro"));
+  }
+
+  /** Writes the macro where the server says, never over a file, and opens it. */
+  private async offerMacro(offer: NewMacroFile): Promise<void> {
+    const answer = await vscode.window.showInformationMessage(offer.question, { modal: true, detail: offer.detail }, CREATE_MACRO_BUTTON);
+    if (answer !== CREATE_MACRO_BUTTON) return;
+    await fs.promises.mkdir(path.dirname(offer.path), { recursive: true });
+    const written = await writeNewFile(offer.path, offer.text);
+    await vscode.window.showTextDocument(vscode.Uri.file(offer.path), { preview: false });
+    void vscode.window.showInformationMessage(written ? macroWritten(offer.shown) : macroAlreadyThere(offer.shown));
   }
 
   /** True once the docs are generated; false when the user declined or the run failed. */

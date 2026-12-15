@@ -388,6 +388,47 @@ select {
   opacity: 1;
 }
 
+.head-cell.formattable {
+  padding-right: 36px;
+}
+
+.head-cell.formattable.traceable {
+  padding-right: 56px;
+}
+
+/* Hex or text, for a binary column: what it shows now, pressed when it is text. */
+.format-button {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  min-width: 26px;
+  height: 18px;
+  margin-top: -9px;
+  padding: 0 3px;
+  border: 1px solid var(--cell-line);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.head-cell.traceable .format-button {
+  right: 26px;
+}
+
+.format-button[aria-pressed="true"] {
+  color: var(--fg);
+  border-color: var(--focus);
+}
+
+.format-button:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+  color: var(--fg);
+}
+
 .trace-button:hover {
   background: var(--vscode-toolbar-hoverBackground, var(--hover));
   color: var(--fg);

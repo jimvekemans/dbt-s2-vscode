@@ -337,6 +337,11 @@
         "category": "dbt S2"
       },
       {
+        "command": "dbtS2.cleanUpWarehouse",
+        "title": "Clean Up Warehouse",
+        "category": "dbt S2"
+      },
+      {
         "command": "dbtS2.refactorFile",
         "title": "Refactor File",
         "category": "dbt S2"
@@ -535,6 +540,10 @@
         },
         {
           "command": "dbtS2.openDocs",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.cleanUpWarehouse",
           "when": "dbtS2.active"
         },
         {
@@ -1915,6 +1924,22 @@
           "markdownDescription": "The port `dbt docs serve` listens on when *Open dbt Docs* starts it, on this machine only (`127.0.0.1`). Set another one when something else uses 8580, or for a second project in another window.",
           "scope": "resource"
         },
+        "dbtS2.cleanup.graceDays": {
+          "type": "integer",
+          "default": 7,
+          "minimum": 0,
+          "maximum": 3650,
+          "markdownDescription": "The grace period of *Clean Up Warehouse*, in days: what was built in the warehouse in the last 7 days (the default) stays, and the macro drops what is older. dbt S2 passes it to the macro as `keep_younger_than_days`. `0` keeps nothing for being recent.",
+          "scope": "resource"
+        },
+        "dbtS2.cleanup.macro": {
+          "type": "string",
+          "default": "cleanup_user_models",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "patternErrorMessage": "A macro name: letters, digits and _, not starting with a digit.",
+          "markdownDescription": "The macro of the project that *Clean Up Warehouse* runs with `dbt run-operation`: it drops the tables and views you built, and takes the grace period as `keep_younger_than_days`. When the project has no such macro, dbt S2 offers to write one in `macros/utils/`.",
+          "scope": "resource"
+        },
         "dbtS2.state.path": {
           "type": "string",
           "default": "artifacts",
@@ -1943,6 +1968,20 @@
           ],
           "default": 200,
           "markdownDescription": "How many rows a preview shows at most. The Results panel can change it for the session.",
+          "scope": "window"
+        },
+        "dbtS2.live.binaryFormat": {
+          "type": "string",
+          "enum": [
+            "hex",
+            "text"
+          ],
+          "enumDescriptions": [
+            "The bytes in hexadecimal, as SingleStore writes a literal: `0x48656c6c6f`.",
+            "The bytes read as UTF-8 text: `Hello`. A byte that is not UTF-8 shows as `\ufffd`, a control character as its picture (`\u2400`)."
+          ],
+          "default": "hex",
+          "markdownDescription": "How the Results panel shows a binary value (`BINARY`, `VARBINARY`, `BLOB`): `hex` or `text`. The button in the header of a binary column switches that column for the session; copying and *Save as CSV* take the column as it is shown.",
           "scope": "window"
         },
         "dbtS2.live.timeoutSeconds": {

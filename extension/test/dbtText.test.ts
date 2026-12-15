@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { test } from "node:test";
 import {
+  CLEAN_PROJECT_BUTTON,
+  CLEAN_UP_WAREHOUSE_BUTTON,
+  DEFAULT_GRACE_DAYS,
+  MOST_GRACE_DAYS,
   BUILD_OPTION_ROWS,
   BUILD_WITH_OPTIONS_COMMAND,
   DBT_COMMANDS,
@@ -20,11 +24,14 @@ import {
   chooseDbtProgram,
   exitCodeOf,
   readBuildArgs,
+  readCleanupMacro,
   readDocsPort,
+  readGraceDays,
   readTargetFlag,
   runPickItems,
   targetQuestion,
   targetToConfirm,
+  taskButton,
   taskFailed,
   timeOfDay,
   waitUntil,
@@ -61,7 +68,7 @@ test("the seven commands are the golden's, in its order, and each is contributed
   for (const entry of DBT_COMMANDS.filter((entry) => entry.kind !== "buildProject")) assert.ok(runMenu.includes(entry.id), entry.id);
 });
 
-test("the three project commands are the golden's, in its order, each contributed for an open project", () => {
+test("the four project commands are the golden's, in its order, each contributed for an open project", () => {
   const titles = goldenBlocks("project commands")[0]
     .split("\n")
     .map((line) => line.split(/\s{2,}/)[0]);
@@ -92,6 +99,27 @@ test("the docs port is a whole number a program may listen on, else the default"
   for (const unusable of [undefined, "9001", 80, 70000, 9001.5, Number.NaN]) assert.equal(readDocsPort(unusable), DEFAULT_DOCS_PORT);
   assert.equal(readDocsPort(setting.minimum), setting.minimum);
   assert.equal(readDocsPort(setting.maximum), setting.maximum);
+});
+
+test("the cleanup's settings: whole days up to ten years, a macro name or the server's default", () => {
+  const properties = manifest().contributes.configuration.properties;
+  const days = properties["dbtS2.cleanup.graceDays"];
+  assert.equal(days.default, DEFAULT_GRACE_DAYS);
+  assert.equal(days.minimum, 0);
+  assert.equal(days.maximum, MOST_GRACE_DAYS);
+  assert.equal(readGraceDays(0), 0);
+  assert.equal(readGraceDays(30), 30);
+  assert.equal(readGraceDays(99999), MOST_GRACE_DAYS);
+  for (const unusable of [undefined, "7", -1, 1.5, Number.NaN]) assert.equal(readGraceDays(unusable), DEFAULT_GRACE_DAYS);
+  const macro = properties["dbtS2.cleanup.macro"];
+  assert.equal(macro.default, "cleanup_user_models", "the same default as the server's");
+  assert.ok(new RegExp(macro.pattern).test("drop_my_tables") && !new RegExp(macro.pattern).test("--help"));
+  assert.equal(readCleanupMacro(" drop_my_tables "), "drop_my_tables");
+  for (const none of [undefined, "", "  ", 3]) assert.equal(readCleanupMacro(none), undefined);
+  assert.equal(taskButton("cleanUpWarehouse"), CLEAN_UP_WAREHOUSE_BUTTON);
+  assert.equal(taskButton("cleanProject"), CLEAN_PROJECT_BUTTON);
+  const cleanup = read("../../../server/fixtures/edit/goldens/running.md").split("\n## warehouse cleanup\n")[1];
+  assert.ok(cleanup.includes(`the buttons \`${CLEAN_UP_WAREHOUSE_BUTTON}\` and \`Cancel\``), "the golden names the button");
 });
 
 test("waiting for the docs server ends with its first answer, when it stopped, or when the tries are used up", async () => {

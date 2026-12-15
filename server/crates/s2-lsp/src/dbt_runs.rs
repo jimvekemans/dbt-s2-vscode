@@ -212,22 +212,7 @@ impl DbtRunState {
         .map_err(DbtRunError::Arguments)?;
         let project = self.name_project(analysis);
         let question = (command == DbtCommand::BuildProject).then(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from);
-            let profiles_dir = find_flag_value(&arguments, &["--profiles-dir"])
-                .map(PathBuf::from)
-                .or_else(|| self.environment.profiles_dir.clone())
-                .map(|dir| self.root.join(dir));
-            let named_profile = || {
-                let dir = profiles_dir.as_deref()?;
-                s2_dbt::find_default_target(&self.root, Some(dir), home.as_deref())
-            };
-            let target = find_flag_value(&arguments, &["--target", "-t"])
-                .or_else(|| self.environment.target.clone())
-                .or_else(named_profile)
-                .or(profile_target)
-                .or_else(|| {
-                    s2_dbt::find_default_target(&self.root, None, home.as_deref())
-                });
+            let target = self.find_run_target(&arguments, profile_target);
             s2_dbt::write_build_project_question(&project, target.as_deref())
         });
         let target_path = self.find_target_path(&arguments);
@@ -240,6 +225,30 @@ impl DbtRunState {
             target_path,
             question,
         })
+    }
+
+    /// The target dbt runs with for these arguments, found where dbt looks: the flag,
+    /// `DBT_TARGET`, the default of the profile in the profiles folder given, the one live
+    /// mode found, the default of the profile where dbt looks without a folder.
+    fn find_run_target(
+        &self,
+        arguments: &[String],
+        profile_target: Option<String>,
+    ) -> Option<String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let profiles_dir = find_flag_value(arguments, &["--profiles-dir"])
+            .map(PathBuf::from)
+            .or_else(|| self.environment.profiles_dir.clone())
+            .map(|dir| self.root.join(dir));
+        let named_profile = || {
+            let dir = profiles_dir.as_deref()?;
+            s2_dbt::find_default_target(&self.root, Some(dir), home.as_deref())
+        };
+        find_flag_value(arguments, &["--target", "-t"])
+            .or_else(|| self.environment.target.clone())
+            .or_else(named_profile)
+            .or(profile_target)
+            .or_else(|| s2_dbt::find_default_target(&self.root, None, home.as_deref()))
     }
 
     /// The name the project gives itself; its folder's while it is being read.

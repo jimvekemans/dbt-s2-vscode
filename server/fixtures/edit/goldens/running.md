@@ -72,13 +72,14 @@ A model whose name starts with `-` is refused, since dbt would read it as a flag
 
 ## project commands
 
-Three commands that build nothing, in the Command Palette as `dbt S2: …`, for the project of
-the active file. With `dbtS2.docs.port` at its default:
+Four commands that build nothing, in the Command Palette as `dbt S2: …`, for the project of
+the active file. With `dbtS2.docs.port` and the `dbtS2.cleanup.*` settings at their defaults:
 
 ```
 Clean Project            dbt clean
 Generate dbt Docs        dbt docs generate
 Open dbt Docs            dbt docs serve --host 127.0.0.1 --port 8580 --no-open
+Clean Up Warehouse       dbt run-operation cleanup_user_models --args '{keep_younger_than_days: 7}'
 ```
 
 They take the settings dbt S2 reads the project with and nothing of `dbtS2.dbt.buildArgs`,
@@ -127,6 +128,54 @@ the target folder holds no docs yet, it offers `Generate dbt Docs` first. When s
 answers at the address that this window did not start, it says so and offers `Open It`; a
 server that ends or stays silent for 15 seconds is said, with the terminal as the place to
 look.
+
+## warehouse cleanup
+
+*Clean Up Warehouse* runs a macro of the project with dbt, which drops the tables and views you
+built; dbt S2's own connection drops nothing. The macro is `dbtS2.cleanup.macro`
+(`cleanup_user_models`), and it gets one argument, the grace period of
+`dbtS2.cleanup.graceDays` (7) as `keep_younger_than_days`. Its other parameters keep their
+defaults. With `dbtS2.cleanup.macro: drop_my_tables`, `dbtS2.cleanup.graceDays: 0` and the
+settings of the section above:
+
+```
+dbt run-operation drop_my_tables --args '{keep_younger_than_days: 0}' --target run --profiles-dir profiles --vars '{run_date: 2024-01-01}'
+```
+
+Before it runs, one question with the buttons `Run Cleanup` and `Cancel`, and a line under it.
+The target is found as for *Build Project*:
+
+```
+Run cleanup_user_models of shop on target dev?
+It is the macro of the project that drops the tables and views you built. dbt S2 passes it keep_younger_than_days: 7, so what was built in the last 7 days stays. dbt runs it with the rights of your profile; dbt S2 cannot list what it drops before it runs, and the terminal shows each one.
+```
+
+With no target found, and one day; with no day at all:
+
+```
+Run cleanup_user_models of shop on the default target of the profile?
+so what was built in the last day stays
+Run cleanup_user_models of shop on target dev?
+so nothing stays for being recent
+```
+
+What is said instead of running: the macro is not there (said when no file can be offered),
+it takes no `keep_younger_than_days`, the project is not read yet, the setting is no plain name:
+
+```
+shop defines no macro cleanup_user_models. Clean Up Warehouse runs that macro of the project with dbt; dbtS2.cleanup.macro names another.
+cleanup_user_models of shop takes no keep_younger_than_days, so dbt S2 cannot pass it the grace period of dbtS2.cleanup.graceDays.
+dbt S2 is still reading shop. Run Clean Up Warehouse again once it is read.
+dbtS2.cleanup.macro holds no macro name: letters, digits and _, not starting with a digit.
+```
+
+A project that has no such macro is offered one, `Create Macro` and `Cancel`, in
+`<the first folder of macro-paths>/utils/<macro>.sql`. dbt S2 writes it only where no file is,
+opens it, and runs nothing: you read it, then run *Clean Up Warehouse* again. It drops the
+tables and views that the session's account created and whose name starts with the target's
+schema and `_` (where the schema is not empty, `none`, `null` or the database), in the target's
+database and every database the project builds in, created more than `keep_younger_than_days`
+days ago; `dry_run: true` only lists them.
 
 ## the command line
 

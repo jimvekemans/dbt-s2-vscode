@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { PreviewResult } from "../../generated/PreviewResult";
+import type { ResultColumn } from "../../generated/ResultColumn";
 import type { ResultPage } from "../../generated/ResultPage";
 import {
+  binaryAsText,
+  byteCount,
   cellPlain,
   goesOn,
   incrementalEmptyText,
@@ -14,9 +17,11 @@ import {
   previewHint,
   rowsWord,
   runningText,
+  showPage,
   toMarkdown,
   toTsv,
   VARIANT_LABELS,
+  type BinaryFormat,
   type CellRange,
   type ResultsView,
 } from "../../results";
@@ -30,6 +35,19 @@ import { Strip } from "./Strip";
 type CellTexts = Map<string, { text: string | null; error?: string }>;
 const textKey = (resultId: number, row: number, col: number) => `${resultId}:${row}:${col}`;
 
+/** How each binary column is shown: the setting's format, or what its header button switched it to. */
+interface BinaryFormats {
+  formatOf(column: ResultColumn): BinaryFormat;
+  switchFormat(column: ResultColumn): void;
+}
+
+const BinaryFormatsContext = createContext<BinaryFormats>({ formatOf: () => "hex", switchFormat: () => undefined });
+
+/** The whole text of a value as `format` shows it: a binary one read as UTF-8 when its column is text. */
+function shownText(text: string, column: ResultColumn, format: BinaryFormat): string {
+  return column.kind === "binary" && format === "text" ? (binaryAsText(text, true) ?? text) : text;
+}
+
 export function ResultsApp() {
   const [view, setView] = useState<ResultsView | null>(null);
   const [rowLimit, setRowLimit] = useState(200);
@@ -37,6 +55,9 @@ export function ResultsApp() {
   const [texts, setTexts] = useState<CellTexts>(() => new Map());
   const [run, setRun] = useState(0);
   const [cancelledRun, setCancelledRun] = useState<number | undefined>(undefined);
+  const [binaryDefault, setBinaryDefault] = useState<BinaryFormat>("hex");
+  /** By column name, for as long as the panel lives: a rerun keeps what was switched. */
+  const [switched, setSwitched] = useState<ReadonlyMap<string, BinaryFormat>>(() => new Map());
   useEffect(
     () =>
       onHostMessage((message) => {
@@ -45,6 +66,7 @@ export function ResultsApp() {
           setRowLimit(message.rowLimit);
           setFileChanged(message.fileChanged);
           setRun(message.run);
+          setBinaryDefault(message.binaryFormat);
         } else {
           setTexts((old) => new Map(old).set(textKey(message.resultId, message.row, message.column), { text: message.text, error: message.error }));
         }
@@ -58,13 +80,22 @@ export function ResultsApp() {
     vscode.postMessage({ type: "cancel" });
   }, [run]);
 
+  const binaryFormats = useMemo<BinaryFormats>(() => {
+    const formatOf = (column: ResultColumn) => switched.get(column.name) ?? binaryDefault;
+    const switchFormat = (column: ResultColumn) =>
+      setSwitched((old) => new Map(old).set(column.name, formatOf(column) === "hex" ? "text" : "hex"));
+    return { formatOf, switchFormat };
+  }, [switched, binaryDefault]);
+
   if (!view) return <div className="results" />;
   const cancelling = isCancelling(cancelledRun, { view, run });
   return (
-    <div className="results">
-      <Toolbar view={view} rowLimit={rowLimit} fileChanged={fileChanged} cancelling={cancelling} onCancel={cancel} />
-      <Body view={view} texts={texts} cancelling={cancelling} onCancel={cancel} />
-    </div>
+    <BinaryFormatsContext.Provider value={binaryFormats}>
+      <div className="results">
+        <Toolbar view={view} rowLimit={rowLimit} fileChanged={fileChanged} cancelling={cancelling} onCancel={cancel} />
+        <Body view={view} texts={texts} cancelling={cancelling} onCancel={cancel} />
+      </div>
+    </BinaryFormatsContext.Provider>
   );
 }
 
@@ -237,6 +268,9 @@ function Result({ result, texts }: { result: PreviewResult; texts: CellTexts }) 
 }
 
 function PageView({ result, page, texts }: { result: PreviewResult; page: ResultPage; texts: CellTexts }) {
+  const { formatOf, switchFormat } = useContext(BinaryFormatsContext);
+  /** What the grid shows and what is copied: each binary column in its format. */
+  const shown = useMemo(() => showPage(page, formatOf), [page, formatOf]);
   const [focus, setFocus] = useState<CellPos | null>(null);
   const [anchor, setAnchor] = useState<CellPos | null>(null);
   const [detail, setDetail] = useState(false);
@@ -277,29 +311,37 @@ function PageView({ result, page, texts }: { result: PreviewResult; page: Result
 
   const copy = useCallback(
     (format: "tsv" | "markdown", selection?: CellRange) => {
-      const text = format === "tsv" ? toTsv(page, selection) : toMarkdown(page, selection);
-      const rows = selection ? selection.bottom - selection.top + 1 : page.rows.length;
+      const text = format === "tsv" ? toTsv(shown, selection) : toMarkdown(shown, selection);
+      const rows = selection ? selection.bottom - selection.top + 1 : shown.rows.length;
       const what = `${selection ? "the selection, " : ""}${rowsWord(rows)} as ${format === "tsv" ? "TSV" : "Markdown"}`;
       vscode.postMessage({ type: "copy", text, what });
     },
-    [page],
+    [shown],
   );
   const onCopy = useCallback(
     (selection: CellRange) => {
       if (selection.top === selection.bottom && selection.left === selection.right) {
-        const cell = page.rows[selection.top]?.[selection.left] ?? null;
+        const column = page.columns[selection.left];
+        const cell = shown.rows[selection.top]?.[selection.left] ?? null;
         const full = texts.get(textKey(result.resultId, selection.top, selection.left))?.text;
-        vscode.postMessage({ type: "copy", text: full ?? cellPlain(cell) ?? "", what: "the value" });
+        const text = full != null ? shownText(full, column, formatOf(column)) : (cellPlain(cell) ?? "");
+        vscode.postMessage({ type: "copy", text, what: "the value" });
       } else copy("tsv", selection);
     },
-    [copy, page, result.resultId, texts],
+    [copy, formatOf, page, result.resultId, shown, texts],
   );
+  const saveCsv = useCallback(() => {
+    const textColumns = page.columns.flatMap((column, index) => (column.kind === "binary" && formatOf(column) === "text" ? [index] : []));
+    vscode.postMessage({ type: "saveCsv", textColumns });
+  }, [formatOf, page]);
+  const gridFormatOf = useCallback((col: number) => formatOf(page.columns[col]), [formatOf, page]);
+  const onFormat = useCallback((col: number) => switchFormat(page.columns[col]), [page, switchFormat]);
 
   return (
     <div className="page">
       <div className="page-actions">
         <span className="count">
-          {rowsWord(page.rows.length)}
+          {rowsWord(shown.rows.length)}
           {result.moreRows ? ", more exist" : ""} · {page.columns.length.toLocaleString("en-US")} columns
         </span>
         <button className="button" onClick={() => copy("tsv", multi ? range : undefined)}>
@@ -308,13 +350,14 @@ function PageView({ result, page, texts }: { result: PreviewResult; page: Result
         <button className="button" onClick={() => copy("markdown", multi ? range : undefined)}>
           {multi ? "Copy selection as Markdown" : "Copy as Markdown"}
         </button>
-        <button className="button" onClick={() => vscode.postMessage({ type: "saveCsv" })}>
+        <button className="button" onClick={saveCsv}>
           Save as CSV…
         </button>
       </div>
       <div className={`page-main${detail ? " with-detail" : ""}`}>
         <Grid
-          page={page}
+          page={shown}
+          source={page}
           idPrefix={`r${result.resultId}`}
           focus={focus}
           anchor={anchor}
@@ -324,6 +367,8 @@ function PageView({ result, page, texts }: { result: PreviewResult; page: Result
           onClose={onClose}
           onTrace={onTrace}
           onCopy={onCopy}
+          formatOf={gridFormatOf}
+          onFormat={onFormat}
         />
         {detail && focus && focus.row >= 0 && (
           <Detail result={result} page={page} pos={focus} texts={texts} onClose={() => setDetail(false)} />
@@ -334,18 +379,25 @@ function PageView({ result, page, texts }: { result: PreviewResult; page: Result
 }
 
 function Detail({ result, page, pos, texts, onClose }: { result: PreviewResult; page: ResultPage; pos: CellPos; texts: CellTexts; onClose(): void }) {
+  const { formatOf, switchFormat } = useContext(BinaryFormatsContext);
   const column = page.columns[pos.col];
+  const binary = column.kind === "binary";
+  const format = formatOf(column);
   const cell = page.rows[pos.row]?.[pos.col] ?? null;
   const loaded = texts.get(textKey(result.resultId, pos.row, pos.col));
+  /** The whole value as its column shows it, once it is known. */
+  const whole = cell === null ? null : typeof cell === "string" ? shownText(cell, column, format) : loaded?.text != null ? shownText(loaded.text, column, format) : null;
   const body = useMemo(() => {
     if (cell === null) return { look: "null", text: "NULL" };
-    if (cell === "") return { look: "empty", text: "Empty string" };
-    if (typeof cell === "string") return { look: "value", text: column.kind === "json" ? prettyJson(cell) : cell };
-    if (loaded?.text != null) return { look: "value", text: column.kind === "json" ? prettyJson(loaded.text) : loaded.text };
+    if (whole === "") return { look: "empty", text: binary && format === "hex" ? "No bytes" : "Empty string" };
+    if (whole !== null) return { look: "value", text: column.kind === "json" ? prettyJson(whole) : whole };
     if (loaded?.error) return { look: "error", text: loaded.error };
-    return { look: "loading", text: `Loading the whole value (${cell.length.toLocaleString("en-US")} characters)…` };
-  }, [cell, column.kind, loaded]);
-  const length = cell === null ? null : typeof cell === "string" ? [...cell].length : cell.length;
+    const size = typeof cell === "object" ? (binary ? `${byteCount(cell.length).toLocaleString("en-US")} bytes` : `${cell.length.toLocaleString("en-US")} characters`) : "";
+    return { look: "loading", text: `Loading the whole value (${size})…` };
+  }, [binary, cell, column.kind, format, loaded, whole]);
+  const hexLength = cell === null ? null : typeof cell === "string" ? cell.length : cell.length;
+  const size =
+    cell === null ? "" : binary && hexLength !== null ? ` · ${byteCount(hexLength).toLocaleString("en-US")} bytes` : ` · ${(typeof cell === "string" ? [...cell].length : cell.length).toLocaleString("en-US")} characters`;
   const copyable = body.look === "value" || body.look === "empty";
   return (
     <aside
@@ -363,12 +415,18 @@ function Detail({ result, page, pos, texts, onClose }: { result: PreviewResult; 
           <div className="detail-name">{column.name}</div>
           <div className="detail-meta">
             {column.type} · row {(pos.row + 1).toLocaleString("en-US")}
-            {length !== null ? ` · ${length.toLocaleString("en-US")} characters` : ""}
+            {size}
+            {binary ? ` · shown as ${format === "hex" ? "hex" : "UTF-8 text"}` : ""}
           </div>
         </div>
         <div className="detail-actions">
+          {binary && (
+            <button className="button" title={`Switch ${column.name} to ${format === "hex" ? "text" : "hex"}, in the grid too`} onClick={() => switchFormat(column)}>
+              {format === "hex" ? "Show as text" : "Show as hex"}
+            </button>
+          )}
           {copyable && (
-            <button className="button" onClick={() => vscode.postMessage({ type: "copy", text: typeof cell === "string" ? cell : (loaded?.text ?? ""), what: "the value" })}>
+            <button className="button" onClick={() => vscode.postMessage({ type: "copy", text: whole ?? "", what: "the value" })}>
               Copy
             </button>
           )}

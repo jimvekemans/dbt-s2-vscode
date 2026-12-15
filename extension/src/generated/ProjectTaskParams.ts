@@ -5,4 +5,12 @@ export type ProjectTaskParams = { task: ProjectTaskKind,
 /**
  * `dbtS2.docs.port`; 8580 when left out.
  */
-docsPort?: number, };
+docsPort?: number, 
+/**
+ * `dbtS2.cleanup.macro`; `cleanup_user_models` when left out.
+ */
+cleanupMacro?: string, 
+/**
+ * `dbtS2.cleanup.graceDays`; 7 when left out.
+ */
+graceDays?: number, };

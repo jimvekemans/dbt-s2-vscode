@@ -24,7 +24,6 @@ import {
   BUILD_WITH_OPTIONS_COMMAND,
   type BuildOption,
   type BuildOptions,
-  CLEAN_PROJECT_BUTTON,
   DBT_COMMANDS,
   NOT_A_MODEL,
   RUN_AGAIN,
@@ -37,13 +36,16 @@ import {
   optionsOf,
   readBuildArgs,
   readBuildOptions,
+  readCleanupMacro,
   readDocsPort,
+  readGraceDays,
   refreshOf,
   runActions,
   runPickItems,
   runSteps,
   targetQuestion,
   targetToConfirm,
+  taskButton,
   taskFailed,
   withTargetAnswer,
 } from "./dbtText";
@@ -240,19 +242,30 @@ export class DbtRuns implements vscode.Disposable {
   /** The command line of a command of dbt that builds nothing, as the settings of the project's folder make it. */
   async composeTask(server: ProjectServer, task: ProjectTaskKind): Promise<ProjectTaskLine> {
     const config = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
-    const params: ProjectTaskParams = { task, docsPort: readDocsPort(config.get("docs.port")) };
+    const params: ProjectTaskParams = {
+      task,
+      docsPort: readDocsPort(config.get("docs.port")),
+      cleanupMacro: readCleanupMacro(config.get("cleanup.macro")),
+      graceDays: readGraceDays(config.get("cleanup.graceDays")),
+    };
     return server.request<ProjectTaskLine>(PROJECT_TASK, params);
   }
 
   /**
    * Runs a project task in a terminal, one run of a project at a time, after its question when it has one.
-   * Resolves with its exit code; `undefined` when it was declined or another run holds the project.
+   * Resolves with its exit code; `undefined` when it was declined, refused, or another run holds the project.
+   * `composed` is the line when the caller asked the server for it already.
    */
-  async runTask(server: ProjectServer, task: ProjectTaskKind): Promise<number | undefined> {
-    const line = await this.composeTask(server, task);
+  async runTask(server: ProjectServer, task: ProjectTaskKind, composed?: ProjectTaskLine): Promise<number | undefined> {
+    const line = composed ?? (await this.composeTask(server, task));
+    if (line.refusal !== null) {
+      void vscode.window.showWarningMessage(line.refusal);
+      return undefined;
+    }
     if (line.question !== null) {
-      const answer = await vscode.window.showWarningMessage(line.question, { modal: true }, CLEAN_PROJECT_BUTTON);
-      if (answer !== CLEAN_PROJECT_BUTTON) return undefined;
+      const button = taskButton(task);
+      const answer = await vscode.window.showWarningMessage(line.question, { modal: true, detail: line.detail ?? undefined }, button);
+      if (answer !== button) return undefined;
     }
     const started = new Date();
     const refusal = this.lock.claim(line.project, server.projectDir, { title: line.title, since: started });

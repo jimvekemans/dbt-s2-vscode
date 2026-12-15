@@ -28,9 +28,12 @@ import {
   Latest,
   parseResultsMessage,
   ROW_LIMITS,
+  readBinaryFormat,
   rowsWord,
+  showPage,
   sqlPreamble,
   toCsv,
+  type BinaryFormat,
   type ResultsHostMessage,
   type ResultsView,
   type ResultsWebviewMessage,
@@ -91,6 +94,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   private view: vscode.WebviewView | undefined;
   private state: ResultsView = { kind: "idle", live: false };
   private rowLimit: number;
+  /** `dbtS2.live.binaryFormat`: how a binary column is shown until its header button switches it. */
+  private binaryFormat: BinaryFormat;
   private last: Preview | undefined;
   private shown: { server: ProjectServer; result: PreviewResult } | undefined;
   private waitingForLive: Preview | undefined;
@@ -121,6 +126,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     private readonly runTargets: RunTargets,
   ) {
     this.rowLimit = this.settingRowLimit();
+    this.binaryFormat = this.settingBinaryFormat();
     this.disposables.push(
       vscode.window.registerWebviewViewProvider("dbtS2.results", this, { webviewOptions: { retainContextWhenHidden: true } }),
       vscode.workspace.registerTextDocumentContentProvider(SENT_SCHEME, this),
@@ -155,8 +161,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
       vscode.commands.registerCommand("dbtS2.showStatementLog", () => this.showStatementLog()),
       vscode.commands.registerCommand("dbtS2.forgetWarehouseColumns", () => this.forgetWarehouseColumns()),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration("dbtS2.live.rowLimit")) {
+        if (event.affectsConfiguration("dbtS2.live.rowLimit") || event.affectsConfiguration("dbtS2.live.binaryFormat")) {
           this.rowLimit = this.settingRowLimit();
+          this.binaryFormat = this.settingBinaryFormat();
           this.post(this.state);
         }
       }),
@@ -178,6 +185,10 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   private settingRowLimit(): number {
     const value = vscode.workspace.getConfiguration("dbtS2").get<number>("live.rowLimit") ?? 200;
     return (ROW_LIMITS as readonly number[]).includes(value) ? value : 200;
+  }
+
+  private settingBinaryFormat(): BinaryFormat {
+    return readBinaryFormat(vscode.workspace.getConfiguration("dbtS2").get("live.binaryFormat"));
   }
 
   private timeoutSeconds(server: ProjectServer): number {
@@ -233,7 +244,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
 
   private post(view: ResultsView): void {
     this.state = view;
-    void this.send({ type: "view", view, rowLimit: this.rowLimit, fileChanged: this.fileChanged, run: this.running?.ticket ?? 0 });
+    void this.send({ type: "view", view, rowLimit: this.rowLimit, fileChanged: this.fileChanged, run: this.running?.ticket ?? 0, binaryFormat: this.binaryFormat });
   }
 
   private send(message: ResultsHostMessage): Thenable<boolean> | undefined {
@@ -502,7 +513,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         await vscode.commands.executeCommand("dbtS2.bookmarkQuery");
         return;
       case "saveCsv":
-        return this.saveCsv();
+        return this.saveCsv(message.textColumns);
       case "trace": {
         const shown = this.shown;
         const column = shown?.result.page?.columns[message.column];
@@ -555,8 +566,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     await vscode.window.showTextDocument(document, { preview: true, viewColumn: vscode.ViewColumn.Beside });
   }
 
-  /** The rows the panel shows, in a file the user picks. */
-  private async saveCsv(): Promise<void> {
+  /** The rows the panel shows, in a file the user picks; the binary columns of `textColumns` as text, as they are shown. */
+  private async saveCsv(textColumns: number[]): Promise<void> {
     const shown = this.shown;
     const page = shown?.result.page;
     if (!shown || !page) return;
@@ -568,7 +579,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     });
     if (!uri) return;
     try {
-      await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(toCsv(page)));
+      const shownPage = showPage(page, (_column, index) => (textColumns.includes(index) ? "text" : "hex"));
+      await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(toCsv(shownPage)));
       vscode.window.setStatusBarMessage(`dbt S2: saved ${rowsWord(page.rows.length)} to ${path.basename(uri.fsPath)}`, 3000);
     } catch (error) {
       void vscode.window.showErrorMessage(`dbt S2 could not save ${path.basename(uri.fsPath)}: ${errorText(error)}`);
