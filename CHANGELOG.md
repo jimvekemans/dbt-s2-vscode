@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.2.3
+
+Cleaning up what you built in the warehouse, and binary values you can read:
 
 - **Clean Up Warehouse.** A new command drops the tables and views you built in the warehouse and keeps those of a grace period, 7 days by default (`dbtS2.cleanup.graceDays`). It runs the project's macro `cleanup_user_models` (`dbtS2.cleanup.macro`) with dbt, as `dbt run-operation cleanup_user_models --args '{keep_younger_than_days: 7}'` plus the target, profiles folder and vars of every run, after a question that names the macro, the target and the days. dbt S2 drops nothing over its own connection, which still needs only SELECT, and passes the macro nothing but the grace period. A macro that takes no `keep_younger_than_days` is refused with the reason.
 - **A cleanup macro when the project has none.** *Clean Up Warehouse* then offers to write one in `macros/utils/cleanup_user_models.sql`, never over a file, opens it, and runs nothing until you ask again. It drops what your account created and what starts with the target's schema and `_`, in the databases the project builds in, older than the grace period, views first. A target without a prefix (its schema empty, `none` or `null`, or its database) drops nothing, a table another account created is never dropped, whatever its name, and `dry_run: true` lists what would go.
