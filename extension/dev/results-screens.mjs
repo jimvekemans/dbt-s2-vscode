@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const ALL = "probe,narrow,stale,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost,run,runFailedOpen,runRefusedOpen,runRunningOpen,runWaitingOpen,runDone,runSelectionChanged,run100";
+const ALL = "probe,narrow,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost,run,runFailedOpen,runRefusedOpen,runRunningOpen,runWaitingOpen,runDone,runSelectionChanged,run100,queries2,queriesRunning,keepAliveOn,timedOutOffer,queries8";
 const cacheRoot = process.env.DBT_S2_CACHE ?? path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "dbt-s2");
 const outDir = path.resolve(process.argv[2] ?? process.env.RESULTS_SCREENS_OUT ?? path.join(cacheRoot, "reports", "results-screens"));
 const states = (process.argv[3] ?? ALL).split(",");
@@ -87,7 +87,7 @@ const check = (ok, label, detail) => {
   if (!ok) failures++;
 };
 
-// DOM checks per state, run in the page after it settled.
+// DOM checks per state, run in the page after it settled. A fourth element "after" runs a check after the screenshot, "keyboard" too, after a real Tab key.
 const CHECKS = {
   probe: [
     ["header is the server's text", `document.querySelector('.header').textContent`, (v) => v === "type_probe · default · 3 rows · 0.1 s"],
@@ -123,7 +123,7 @@ const CHECKS = {
     ["Preview full refresh asks for the full refresh", `(() => { [...document.querySelectorAll('button')].find(b => b.textContent === 'Preview full refresh').click(); return JSON.stringify(window.posted.at(-1)); })()`, (v) => v === '{"type":"variant","variant":"fullRefresh"}', "after"],
   ],
   traceIcon: [
-    ["the trace icon names the column", `document.querySelectorAll('.head-cell .trace-button')[1].getAttribute('title')`, (v) => v === "Trace amount in Column Trace"],
+    ["the trace icon names the column", `document.querySelectorAll('.head-cell .trace-button')[1].getAttribute('title')`, (v) => v === "Trace amount to its sources and uses"],
     ["the trace icon posts the column's index", `(() => { document.querySelectorAll('.head-cell .trace-button')[1].click(); return JSON.stringify(window.posted.at(-1)); })()`, (v) => v === '{"type":"trace","column":1}'],
   ],
   run: [
@@ -164,12 +164,54 @@ const CHECKS = {
     ["the open entry is in view in the strip", `(() => { const s = document.querySelector('.strip').getBoundingClientRect(); const t = document.querySelector('[role=tab][aria-selected=true]').getBoundingClientRect(); return t.left >= s.left - 1 && t.right <= s.right + 1; })()`, (v) => v === true],
     ["the arrow keys move between entries and Enter opens one", `(async () => { const t = document.querySelector('[role=tab][aria-selected=true]'); t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await new Promise(r => setTimeout(r, 50)); const next = document.activeElement; next.click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([next.id, window.posted.at(-1)]); })()`, (v) => v === JSON.stringify(["entry-42", { type: "openEntry", index: 42 }]), "after"],
   ],
-  stale: [["the stale line offers Rerun", `document.querySelector('.stale').innerText`, (v) => String(v).startsWith("This preview ran the version compiled before your last save") && String(v).includes("Rerun")]],
+  queries2: [
+    ["two queries show the row of tabs: a tab each, the title and how it stands", `[...document.querySelectorAll('.query-tabs [role=tab]')].map(t => t.textContent).join('|')`, (v) => v === "type_probe · done|customer_orders · failed"],
+    ["the open tab is the first, and the only tab stop of the row", `JSON.stringify([document.querySelector('.query-tabs [role=tab][aria-selected=true]').id, document.querySelectorAll('.query-tabs [role=tab][tabindex="0"]').length, document.querySelectorAll('.query-tabs [role=tab][tabindex="-1"]').length])`, (v) => v === JSON.stringify(["query-q1", 1, 1])],
+    ["the tabs are one row, in a tab list that has a name and a panel", `(() => { const l = document.querySelector('.query-tabs'); const p = document.querySelector('.query-panel'); return JSON.stringify([l.getAttribute('role'), l.getAttribute('aria-label'), l.getBoundingClientRect().height < 40, p.getAttribute('role'), p.getAttribute('aria-labelledby')]); })()`, (v) => v === JSON.stringify(["tablist", "Queries", true, "tabpanel", "query-q1"])],
+    ["each tab has a close button with a name", `[...document.querySelectorAll('.qtab-close')].map(b => b.getAttribute('aria-label')).join('|')`, (v) => v === "Close type_probe|Close customer_orders"],
+    ["a tab says in words how it stands, and its screen reader name says which one of how many", `JSON.stringify([document.querySelectorAll('.query-tabs [role=tab]')[1].getAttribute('title'), document.querySelectorAll('.query-tabs [role=tab]')[1].getAttribute('aria-label')])`, (v) => v === JSON.stringify(["customer_orders: failed", "Query 2 of 2, customer_orders: failed"])],
+    ["Keep alive is a switch of its own, off, with the title of the plan and the real limit", `(() => { const b = document.querySelector('.toolbar [role=switch]'); return JSON.stringify([b.tagName, b.getAttribute('aria-checked'), b.textContent, b.title]); })()`, (v) => v === JSON.stringify(["BUTTON", "false", "Keep alive", "Not stopped at the time limit (60 s). It runs until it ends, you cancel it, or dbt S2 goes offline."])],
+    ["the switch shows a ring when the keyboard has the focus on it", `(() => { const b = document.querySelector('.toolbar [role=switch]'); b.focus(); const s = getComputedStyle(b); return [s.outlineStyle, s.outlineWidth].join(' '); })()`, (v) => v === "solid 1px", "keyboard"],
+    ["a click on the second tab asks the host to show it, and its failure appears", `(async () => { document.querySelectorAll('.query-tabs [role=tab]')[1].click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([window.posted.at(-1), document.querySelector('.problem').innerText, document.querySelector('.query-tabs [role=tab][aria-selected=true]').id]); })()`, (v) => v === JSON.stringify([{ type: "selectQuery", id: "q2" }, "Unknown column 'o.statuss' in 'field list' (SingleStore 1054)", "query-q2"]), "after"],
+    ["the switch flips and posts its new state", `(async () => { const b = document.querySelector('.toolbar [role=switch]'); b.click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([window.posted.at(-1), document.querySelector('.toolbar [role=switch]').getAttribute('aria-checked')]); })()`, (v) => v === JSON.stringify([{ type: "keepAlive", on: true }, "true"]), "after"],
+    ["closing the open tab asks the host, which opens the neighbour; with one query left the row is gone", `(async () => { document.querySelector('.qtab.open .qtab-close').click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([window.posted.at(-1), document.querySelectorAll('.query-tabs').length, document.querySelector('.header').textContent.startsWith('type_probe')]); })()`, (v) => v === JSON.stringify([{ type: "closeQuery", id: "q2" }, 0, true]), "after"],
+  ],
+  queriesRunning: [
+    ["the running tabs carry a ring, the one that ended unseen a dot", `[...document.querySelectorAll('.query-tabs .qtab')].map(t => t.querySelector('.spin') ? 'ring' : t.querySelector('.dot') ? 'dot' : 'none').join(',')`, (v) => v === "ring,ring,dot"],
+    ["a tab counts its seconds, a run of statements says which one it is at", `[...document.querySelectorAll('.query-tabs [role=tab]')].map(t => t.textContent).join('|')`, (v) => /^order_payments\.paid · 1\d s\|checks\.sql · 5 of 6 · 3\d s\|stg_orders · done$/.test(v)],
+    ["a query that ended while another was open says so until it is opened", `(() => { const t = document.querySelectorAll('.query-tabs .qtab')[2]; return JSON.stringify([t.classList.contains('unseen'), t.querySelector('[role=tab]').getAttribute('aria-label')]); })()`, (v) => v === JSON.stringify([true, "Query 3 of 3, stg_orders: done, not looked at since it ended"])],
+    ["the running line says that the limit stops it, and when", `document.querySelector('.query-panel .state .elapsed').textContent`, (v) => /^Running · 1\d s · stops at 60 s$/.test(v)],
+    ["Cancel is offered, and Keep alive is off", `JSON.stringify([[...document.querySelectorAll('.toolbar button')].some(b => b.textContent === 'Cancel'), document.querySelector('.toolbar [role=switch]').getAttribute('aria-checked')])`, (v) => v === JSON.stringify([true, "false"])],
+    ["Keep alive on, while it runs, posts at once and the line says it is kept alive", `(async () => { document.querySelector('.toolbar [role=switch]').click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([window.posted.at(-1), document.querySelector('.query-panel .state .elapsed').textContent.replace(/\\d+ s/, 'N s')]); })()`, (v) => v === JSON.stringify([{ type: "keepAlive", on: true }, "Running · N s · kept alive"]), "after"],
+    ["Keep alive off again counts the limit from now: the line shows the moment it really stops, later than 60 s", `(async () => { document.querySelector('.toolbar [role=switch]').click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([window.posted.at(-1), document.querySelector('.query-panel .state .elapsed').textContent]); })()`, (v) => { const [message, line] = JSON.parse(v); return message.on === false && /^Running · 1\d s · stops at 7\d s$/.test(line); }, "after"],
+  ],
+  keepAliveOn: [
+    ["a query kept alive says so beside its time", `document.querySelector('.query-panel .state .elapsed').textContent`, (v) => /^Running · 1 min 0[5-9] s · kept alive$/.test(v)],
+    ["the switch is on", `document.querySelector('.toolbar [role=switch]').getAttribute('aria-checked')`, (v) => v === "true"],
+    ["its tab counts a minute and more, and carries the ring", `JSON.stringify([document.querySelector('.query-tabs [role=tab]').textContent.replace(/0\\d s/, '0N s'), !!document.querySelector('.query-tabs .qtab .spin')])`, (v) => v === JSON.stringify(["order_payments · 1 min 0N s", true])],
+    ["Keep alive off: the limit counts from the switch, so the line says 125 s or so, not 60 s", `(async () => { document.querySelector('.toolbar [role=switch]').click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([window.posted.at(-1), document.querySelector('.query-panel .state .elapsed').textContent]); })()`, (v) => { const [message, line] = JSON.parse(v); return message.on === false && /^Running · 1 min 0\d s · stops at 12\d s$/.test(line); }, "after"],
+  ],
+  timedOutOffer: [
+    ["the problem says what stopped it and how to run it without the limit", `document.querySelector('.problem p').textContent`, (v) => v === "Stopped after 60 s, the time limit in dbtS2.live.timeoutSeconds. The statement was cancelled on the server. Switch Keep alive on in the Results panel to run it without the limit."],
+    ["the tab says that it timed out", `document.querySelector('.query-tabs [role=tab]').textContent`, (v) => v === "customer_orders · timed out"],
+    ["the offer is a button of the problem", `[...document.querySelectorAll('.problem button')].map(b => b.textContent + ':' + b.disabled).join('|')`, (v) => v === "Run again without the time limit:false"],
+    ["the switch is off before it is used", `document.querySelector('.toolbar [role=switch]').getAttribute('aria-checked')`, (v) => v === "false"],
+    ["the offer asks the host to run it again without the limit, and the run is kept alive", `(async () => { [...document.querySelectorAll('.problem button')].find(b => b.textContent === 'Run again without the time limit').click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([window.posted.at(-1), document.querySelector('.toolbar [role=switch]').getAttribute('aria-checked'), document.querySelector('.query-panel .state .elapsed').textContent.replace(/[\\d.]+ s/, 'N s')]); })()`, (v) => v === JSON.stringify([{ type: "rerunKeptAlive" }, "true", "Running · N s · kept alive"]), "after"],
+  ],
+  queries8: [
+    ["eight queries are eight tabs, each with its word", `[...document.querySelectorAll('.query-tabs [role=tab]')].map(t => t.textContent.replace(/ · (\\d+ min \\d+ s|[\\d.]+ s)$/, ' · T')).join('|')`, (v) => v === "stg_orders · done|order_payments.paid · T|checks.sql · 6 statements · done|customer_orders · timed out|daily_revenue_by_region_and_sales_channel · failed|checks.sql (2) · 5 of 6 · T|stg_payments · cancelled|Untitled-1:14 · done"],
+    ["the row is one line that scrolls sideways", `(() => { const r = document.querySelector('.query-tabs'); const tops = new Set([...r.querySelectorAll('.qtab')].map(t => Math.round(t.getBoundingClientRect().top))); return JSON.stringify([r.scrollWidth > r.clientWidth * 1.5, r.getBoundingClientRect().height < 40, tops.size]); })()`, (v) => v === JSON.stringify([true, true, 1])],
+    ["the open tab, the last, is in view", `(() => { const r = document.querySelector('.query-tabs').getBoundingClientRect(); const t = document.querySelector('.qtab.open').getBoundingClientRect(); return t.left >= r.left - 1 && t.right <= r.right + 1; })()`, (v) => v === true],
+    ["a long name is cut at the tab's width, and its tooltip still says it whole", `(() => { const t = document.querySelectorAll('.query-tabs [role=tab]')[4]; const w = t.closest('.qtab').getBoundingClientRect().width; return JSON.stringify([w <= 281, t.getAttribute('title')]); })()`, (v) => v === JSON.stringify([true, "daily_revenue_by_region_and_sales_channel: failed"])],
+    ["every running tab has a ring, and only those", `[...document.querySelectorAll('.query-tabs .qtab')].map(t => (t.querySelector('.spin') ? 1 : 0) + ':' + (t.classList.contains('state-running') ? 1 : 0)).join(',')`, (v) => v === "0:0,1:1,0:0,0:0,0:0,1:1,0:0,0:0"],
+    ["the toolbar and the rows keep room in a panel this low", `Math.round(document.querySelector('.query-panel').getBoundingClientRect().height)`, (v) => v > 150],
+    ["the arrow keys move between tabs and Delete closes the one that has the focus", `(async () => { const t = document.querySelector('.query-tabs [role=tab][aria-selected=true]'); t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); await new Promise(r => setTimeout(r, 50)); const prev = document.activeElement; prev.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([prev.id, window.posted.at(-1)]); })()`, (v) => v === JSON.stringify(["query-q7", { type: "closeQuery", id: "q7" }]), "after"],
+  ],
   tableMissing: [["the command is in a copyable block", `document.querySelector('.command code').textContent`, (v) => v === "dbt run --select stg_customers"]],
   incremental: [["the variant toggle shows both versions", `[...document.querySelectorAll('.segmented .button')].map(b => b.textContent).join('|')`, (v) => v === "incremental run|full refresh"]],
 };
 
-const SIZES = { narrow: [600, 420] };
+const SIZES = { narrow: [600, 420], queriesRunning: [900, 300], queries8: [600, 260] };
 const files = [];
 for (const state of states) {
   for (const theme of themes) {
@@ -182,7 +224,7 @@ for (const state of states) {
     const checks = CHECKS[state] ?? [];
     // Checks that change the page run after the screenshot.
     for (const [label, expression, ok, when] of checks) {
-      if (when === "after" || theme !== themes[0]) continue;
+      if (when === "after" || when === "keyboard" || theme !== themes[0]) continue;
       const value = await evaluate(`(async () => ${expression})()`);
       check(ok(value), `${state}: ${label}`, JSON.stringify(value)?.slice(0, 200));
       if (expression.includes("cellAt")) await evaluate("document.querySelector('.grid-body').scrollLeft = 0");
@@ -192,7 +234,12 @@ for (const state of states) {
     fs.writeFileSync(file, Buffer.from(shot.data, "base64"));
     files.push(file);
     for (const [label, expression, ok, when] of checks) {
-      if (when !== "after" || theme !== themes[0]) continue;
+      if ((when !== "after" && when !== "keyboard") || theme !== themes[0]) continue;
+      // The page must have seen the keyboard for :focus-visible to show a ring on a script's focus: press a real Tab.
+      if (when === "keyboard") {
+        for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+        await sleep(50);
+      }
       const value = await evaluate(expression);
       check(ok(value), `${state}: ${label}`, JSON.stringify(value));
     }

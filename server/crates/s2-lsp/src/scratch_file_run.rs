@@ -12,9 +12,10 @@ use s2_warehouse::QueryLimits;
 use thiserror::Error;
 
 use crate::errors::LiveError;
+use crate::kept_rows::KeptSlot;
 use crate::locks::lock;
 use crate::preview::{
-    ConnectionSlot, Keeping, KeptSlot, LiveConnection, RunOn, ScratchRunJob, SizeLimit,
+    ConnectionSlot, Keeping, LiveConnection, RunOn, ScratchRunJob, SizeLimit,
     StatementStep, refuse_scratch_statement, run_scratch,
 };
 use crate::protocol::{
@@ -358,7 +359,7 @@ pub(crate) fn run_statements(
 ) -> Result<ScratchRunEnd, LiveError> {
     let started = Instant::now();
     tell_plan(job, cx);
-    lock(cx.kept).forget_all();
+    lock(cx.kept).forget_query(&job.seat.token);
     let ended = match find_route(job, cx) {
         Ok(route) => run_along(job, cx, &route),
         Err(_) if job.token.is_cancelled() => {
@@ -378,7 +379,7 @@ pub(crate) fn run_statements(
 /// run keeps at their size.
 fn run_along(job: &ScratchRunJob, cx: &RunContext, route: &Route) -> ScratchRunEnded {
     for index in 0..job.plan.statements.len() {
-        let held = lock(cx.kept).held_bytes();
+        let held = lock(cx.kept).held_bytes(&job.seat.token);
         let halt = match job.token.is_cancelled() {
             true => Some(Halt::Cancelled),
             false if held >= MAX_KEPT_BYTES => Some(Halt::SizeLimit),
@@ -465,8 +466,8 @@ fn prepare_step<'a>(
             false => SizeLimit::Own,
         },
         keeping: Keeping::WithRun,
-        timeout_seconds: job.timeout_seconds,
         token: &job.token,
+        seat: &job.seat,
     }
 }
 

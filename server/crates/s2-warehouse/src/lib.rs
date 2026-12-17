@@ -38,7 +38,7 @@ pub use statements::{
 };
 
 /// Read-only access to the warehouse. There is no `execute`: every statement is a
-/// [`ReadOnlySql`]. One statement runs at a time per channel.
+/// [`ReadOnlySql`]. One statement runs at a time per channel; channels run side by side.
 pub trait Warehouse: Send + Sync {
     fn query(
         &self,
@@ -60,6 +60,11 @@ pub trait Warehouse: Send + Sync {
 
     fn close(&self) -> Result<(), WarehouseError>;
 
+    /// Ends the channel's session when nothing runs on it, so that it does not stay on
+    /// the warehouse; the next statement on the channel opens a new one. A channel with
+    /// a statement running is left alone.
+    fn close_session(&self, channel: Channel) -> Result<(), WarehouseError>;
+
     /// How the server converts values, as its session reported when it opened;
     /// `None` when that is not known.
     fn conversion_level(&self) -> Option<ConversionLevel> {
@@ -67,19 +72,68 @@ pub trait Warehouse: Send + Sync {
     }
 }
 
+/// How many queries run side by side, each on a lane of its own.
+pub const QUERY_LANES: usize = 4;
+
+/// One of the `QUERY_LANES` sessions the user's own queries run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Lane(u8);
+
+impl Lane {
+    /// Every lane, the lowest first.
+    pub const ALL: [Lane; QUERY_LANES] = [Lane(0), Lane(1), Lane(2), Lane(3)];
+
+    /// The lane at `index`, 0-based; `None` from `QUERY_LANES` on.
+    pub fn new(index: usize) -> Option<Lane> {
+        Lane::ALL.get(index).copied()
+    }
+
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+
+    /// `query 1` to `query 4`: lanes are numbered from 1 where a person reads them.
+    pub fn name(self) -> &'static str {
+        ["query 1", "query 2", "query 3", "query 4"][self.index()]
+    }
+}
+
 /// Each channel is its own session: the user's statement does not wait for
-/// metadata reads, nor the other way round.
+/// metadata reads, nor the other way round, and each query runs on a lane of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Channel {
+    /// Checks on save, explains and profiles, and the command line.
     Interactive,
     Metadata,
+    /// One query the user started; it does not wait for another lane.
+    Query(Lane),
 }
 
 impl Channel {
+    /// Every channel: interactive, metadata, then the lanes.
+    pub const ALL: [Channel; 2 + QUERY_LANES] = [
+        Channel::Interactive,
+        Channel::Metadata,
+        Channel::Query(Lane::ALL[0]),
+        Channel::Query(Lane::ALL[1]),
+        Channel::Query(Lane::ALL[2]),
+        Channel::Query(Lane::ALL[3]),
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Channel::Interactive => "interactive",
             Channel::Metadata => "metadata",
+            Channel::Query(lane) => lane.name(),
+        }
+    }
+
+    /// The channel's place in `Channel::ALL`, for tables with an entry per channel.
+    pub fn index(self) -> usize {
+        match self {
+            Channel::Interactive => 0,
+            Channel::Metadata => 1,
+            Channel::Query(lane) => 2 + lane.index(),
         }
     }
 }
@@ -91,11 +145,29 @@ pub enum RowHandling {
     CountAndDiscard,
 }
 
+/// How long a statement may run before it is stopped on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeLimit {
+    Within(Duration),
+    /// Only the caller's cancel stops it: the caller owns the clock.
+    Unlimited,
+}
+
+impl TimeLimit {
+    /// The time allowed, or `None` for no limit.
+    pub fn within(self) -> Option<Duration> {
+        match self {
+            TimeLimit::Within(limit) => Some(limit),
+            TimeLimit::Unlimited => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryLimits {
     pub max_rows: usize,
     pub max_bytes: usize,
-    pub timeout: Duration,
+    pub timeout: TimeLimit,
     pub rows: RowHandling,
 }
 
@@ -105,7 +177,7 @@ impl QueryLimits {
         QueryLimits {
             max_rows: 200,
             max_bytes: 16 * 1024 * 1024,
-            timeout: Duration::from_secs(60),
+            timeout: TimeLimit::Within(Duration::from_secs(60)),
             rows: RowHandling::Keep,
         }
     }
@@ -130,7 +202,13 @@ impl QueryLimits {
     }
 
     pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        self.timeout = TimeLimit::Within(timeout);
+        self
+    }
+
+    /// The statement runs until it ends or is cancelled.
+    pub fn no_time_limit(mut self) -> Self {
+        self.timeout = TimeLimit::Unlimited;
         self
     }
 

@@ -14,10 +14,10 @@ use crate::contract::{CONTRACT_SLOW, CONTRACT_THREE_ROWS, CONTRACT_UNKNOWN_COLUM
 use crate::statements::identify_statement;
 use crate::{
     CancelOutcome, Channel, QueryLimits, QueryResult, ReadOnlySql, ResultShape,
-    StoppedBy, Warehouse, WarehouseError, WarehouseIdentity,
+    StoppedBy, TimeLimit, Warehouse, WarehouseError, WarehouseIdentity,
 };
 
-const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(60);
+const DESCRIBE_TIMEOUT: TimeLimit = TimeLimit::Within(Duration::from_secs(60));
 
 #[derive(Debug, Clone)]
 pub enum FakeAnswer {
@@ -37,8 +37,11 @@ struct Run {
 pub struct FakeWarehouse {
     answers: Mutex<HashMap<String, FakeAnswer>>,
     sent: Mutex<Vec<(Channel, String)>>,
-    busy: [Mutex<()>; 2],
-    running: [Mutex<Option<Arc<Run>>>; 2],
+    /// Held while a statement runs on the channel, one entry per channel.
+    busy: [Mutex<()>; Channel::ALL.len()],
+    running: [Mutex<Option<Arc<Run>>>; Channel::ALL.len()],
+    /// The channels whose session was ended, in order.
+    closed_sessions: Mutex<Vec<Channel>>,
 }
 
 impl Default for FakeWarehouse {
@@ -53,8 +56,9 @@ impl FakeWarehouse {
         let fake = FakeWarehouse {
             answers: Mutex::new(HashMap::new()),
             sent: Mutex::new(Vec::new()),
-            busy: [Mutex::new(()), Mutex::new(())],
-            running: [Mutex::new(None), Mutex::new(None)],
+            busy: std::array::from_fn(|_| Mutex::new(())),
+            running: std::array::from_fn(|_| Mutex::new(None)),
+            closed_sessions: Mutex::new(Vec::new()),
         };
         fake.answer(
             identify_statement().as_str(),
@@ -86,6 +90,12 @@ impl FakeWarehouse {
         lock(&self.sent).clone()
     }
 
+    /// The channels `close_session` ended the session of, in order; a channel with a
+    /// statement running is not among them.
+    pub fn closed_sessions(&self) -> Vec<Channel> {
+        lock(&self.closed_sessions).clone()
+    }
+
     fn find_answer(&self, statement: &ReadOnlySql, channel: Channel) -> FakeAnswer {
         lock(&self.sent).push((channel, statement.as_str().to_string()));
         let answer = lock(&self.answers).get(statement.as_str()).cloned();
@@ -102,23 +112,27 @@ impl FakeWarehouse {
     fn run_until_cancelled(
         &self,
         channel: Channel,
-        timeout: Duration,
+        timeout: TimeLimit,
     ) -> WarehouseError {
         let run = Arc::new(Run::default());
-        *lock(&self.running[slot(channel)]) = Some(run.clone());
+        *lock(&self.running[channel.index()]) = Some(run.clone());
         let started = Instant::now();
         let mut cancelled = lock(&run.cancelled);
-        while !*cancelled && started.elapsed() < timeout {
-            let left = timeout.saturating_sub(started.elapsed());
+        while !*cancelled {
+            let wait = match timeout_left(timeout, started) {
+                Some(left) if left.is_zero() => break,
+                Some(left) => left,
+                None => NO_LIMIT_WAKE,
+            };
             cancelled = run
                 .wake
-                .wait_timeout(cancelled, left)
+                .wait_timeout(cancelled, wait)
                 .map(|(guard, _)| guard)
                 .unwrap_or_else(|poisoned| poisoned.into_inner().0);
         }
         let was_cancelled = *cancelled;
         drop(cancelled);
-        *lock(&self.running[slot(channel)]) = None;
+        *lock(&self.running[channel.index()]) = None;
         match was_cancelled {
             true => WarehouseError::Cancelled,
             false => WarehouseError::TimedOut {
@@ -135,7 +149,7 @@ impl Warehouse for FakeWarehouse {
         channel: Channel,
         limits: &QueryLimits,
     ) -> Result<QueryResult, WarehouseError> {
-        let _one_at_a_time = lock(&self.busy[slot(channel)]);
+        let _one_at_a_time = lock(&self.busy[channel.index()]);
         let started = Instant::now();
         match self.find_answer(statement, channel) {
             FakeAnswer::Error(error) => Err(error),
@@ -165,7 +179,7 @@ impl Warehouse for FakeWarehouse {
         statement: &ReadOnlySql,
         channel: Channel,
     ) -> Result<ResultShape, WarehouseError> {
-        let _one_at_a_time = lock(&self.busy[slot(channel)]);
+        let _one_at_a_time = lock(&self.busy[channel.index()]);
         match self.find_answer(statement, channel) {
             FakeAnswer::Error(error) => Err(error),
             FakeAnswer::UntilCancelled => {
@@ -184,7 +198,7 @@ impl Warehouse for FakeWarehouse {
         &self,
         channel: Channel,
     ) -> Result<CancelOutcome, WarehouseError> {
-        let Some(run) = lock(&self.running[slot(channel)]).clone() else {
+        let Some(run) = lock(&self.running[channel.index()]).clone() else {
             return Ok(CancelOutcome::NothingRunning);
         };
         *lock(&run.cancelled) = true;
@@ -193,8 +207,15 @@ impl Warehouse for FakeWarehouse {
     }
 
     fn close(&self) -> Result<(), WarehouseError> {
-        for channel in [Channel::Interactive, Channel::Metadata] {
+        for channel in Channel::ALL {
             self.cancel_running(channel)?;
+        }
+        Ok(())
+    }
+
+    fn close_session(&self, channel: Channel) -> Result<(), WarehouseError> {
+        if self.busy[channel.index()].try_lock().is_ok() {
+            lock(&self.closed_sessions).push(channel);
         }
         Ok(())
     }
@@ -218,12 +239,15 @@ impl Warehouse for FakeWarehouse {
     }
 }
 
-fn slot(channel: Channel) -> usize {
-    match channel {
-        Channel::Interactive => 0,
-        Channel::Metadata => 1,
-    }
+/// How much of the time limit is left, `None` for no limit.
+fn timeout_left(timeout: TimeLimit, started: Instant) -> Option<Duration> {
+    timeout
+        .within()
+        .map(|limit| limit.saturating_sub(started.elapsed()))
 }
+
+/// A statement with no time limit waits in steps this long for its cancel.
+const NO_LIMIT_WAKE: Duration = Duration::from_secs(3600);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex

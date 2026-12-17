@@ -19,9 +19,10 @@ use s2_warehouse::{
 };
 
 use crate::analysis::Analysis;
+use crate::cancel_token::CancelToken;
 use crate::check::describe_checked_connection;
 use crate::errors::LiveError;
-use crate::preview::{CancelToken, LiveConnection, prepare_scope};
+use crate::preview::{LiveConnection, prepare_scope};
 use crate::protocol::{
     FileLocation, PlanField, PlanFlagName, PlanKind, PlanOutcome, PlanParams,
     PlanResult, PlanStep, PlanTable, PreviewProblem,

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Queries that run side by side, a query you can keep alive, and the commands one click away:
+
+- **Queries run side by side.** A new preview or run no longer stops the one that is running: each query has a read-only session of its own, at most 4 at once for a project (a fifth says `4 queries are running. Cancel one, or wait for one to end.`). With two or more, the Results panel shows a row of tabs, one for each query, with its state and a ✕ that closes it; with one query the panel looks as before. Previewing the same model again restarts its own tab. *dbt S2: Show Running Queries* lists them.
+- **Keep alive.** The new switch beside *Cancel* lifts the time limit (`dbtS2.live.timeoutSeconds`) of the query you look at, while it runs: it then ends when it is done, when you cancel it or when dbt S2 goes offline. Switched off, the limit counts from that moment. A result that was stopped at the limit offers *Run again without the time limit*.
+- **The Actions view.** The dbt S2 side bar is now one tree of what you can do, one click each: the connection, the model or scratch SQL file in the editor, the project, the warehouse, and help. Rows show their key, or `needs Go Live` while offline.
+- **Column Trace and Query Plan are rows of it**, no longer views of their own: the trace opens under *Trace Column* and follows the cursor while that row is open, and the plan's outline opens under *Explain*, with *Show Query Plan Diagram*, *Profile* and *Open Raw Plan* as rows above it.
+- A check on save, an explain and a profile no longer wait for a running query; only the first query session stays open between queries, the others close when their query ends.
+- The rows kept for the detail pane are kept for each query, 128 MiB in all; past that the query that ended longest ago says `These rows are no longer kept. Run the query again.`
+- The language server's `dbtS2/previewRows`, `dbtS2/runScratch` and `dbtS2/runScratchFile` take `queryToken` and `keepAlive`; `dbtS2/keepQueryAlive` and `dbtS2/closeQuery` are new notifications.
+
 ## 1.2.3
 
 Cleaning up what you built in the warehouse, and binary values you can read:

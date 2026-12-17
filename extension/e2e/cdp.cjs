@@ -193,6 +193,71 @@ async function contextMenu(x, y, waitMs = 4000) {
   }
 }
 
+/** The rows of the list of the pane titled `title` that are in the page now, and where the list is on screen. */
+const visibleRowsExpression = (title) => `(() => {
+  const pane = [...document.querySelectorAll('.pane')].find((p) => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes(${JSON.stringify(title.toUpperCase())}));
+  const list = pane?.querySelector('.monaco-list');
+  if (!list) return undefined;
+  const box = list.getBoundingClientRect();
+  const content = list.querySelector('.monaco-list-rows')?.getBoundingClientRect();
+  const clean = (text) => (text || '').replace(/\\s+/g, ' ').trim();
+  const rows = [...list.querySelectorAll('.monaco-list-row')].map((r) => {
+    // The label and the description are two spans that innerText runs together: they are read apart and joined by a space.
+    const label = clean(r.querySelector('.label-name')?.innerText);
+    const description = clean(r.querySelector('.label-description')?.innerText);
+    return {
+      index: Number(r.getAttribute('data-index')),
+      level: Number(r.getAttribute('aria-level')),
+      expanded: r.getAttribute('aria-expanded'),
+      label: label || clean(r.innerText),
+      description,
+      text: label ? [label, description].filter(Boolean).join(' ') : clean(r.innerText),
+    };
+  });
+  return { rows, x: box.x + box.width / 2, y: box.y + box.height / 2, height: box.height, scrollTop: content ? box.top - content.top : 0 };
+})()`;
+
+/**
+ * Every row of a tree in a pane of the side bar, top to bottom: `{ index, level, expanded, label, description, text }`, `level` as the tree's
+ * `aria-level`, `expanded` "true", "false" or null. The list is virtual, so only the rows in sight are in the page: the
+ * list is scrolled to the top and then down with the mouse wheel, a little less than a screen at a time, and what each
+ * stop showed is put together. All in one session; the answer says whether the rows run on without a gap.
+ */
+async function listRows(title) {
+  const s = await session(isWorkbench);
+  if (!s) return undefined;
+  try {
+    const read = () => within(5000, s.send("Runtime.evaluate", { expression: visibleRowsExpression(title), returnByValue: true }), "Runtime.evaluate").then((r) => r.result?.value);
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    let view = await read();
+    if (!view) return undefined;
+    const wheel = async (deltaY) => {
+      await s.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: view.x, y: view.y, deltaX: 0, deltaY });
+      await pause(120);
+      view = (await read()) ?? view;
+    };
+    for (let i = 0; i < 6 && view.scrollTop > 0; i++) await wheel(-100000);
+    const found = new Map();
+    const take = () => view.rows.forEach((row) => found.set(row.index, row));
+    take();
+    // How far one unit of the wheel moves the list is not known: the first stop measures it.
+    let unit = 0;
+    for (let stops = 0; stops < 400; stops++) {
+      const before = view.scrollTop;
+      await wheel(unit > 0 ? Math.max(20, (view.height * 0.6) / unit) : 100);
+      take();
+      const moved = view.scrollTop - before;
+      if (moved <= 0) break;
+      if (unit === 0) unit = moved / 100;
+    }
+    const rows = [...found.values()].sort((a, b) => a.index - b.index);
+    const whole = rows.length > 0 && rows[0].index === 0 && rows.every((row, at) => row.index === at);
+    return { rows, whole };
+  } finally {
+    s.close();
+  }
+}
+
 /** Console and log messages a target has collected so far. */
 async function messages(pick, waitMs = 800) {
   const s = await session(pick);
@@ -217,4 +282,4 @@ async function messages(pick, waitMs = 800) {
   }
 }
 
-module.exports = { targets, workbench, evaluate, hoverText, press, type, keys, hover, click, contextMenu, messages, isWorkbench, isLineageView, isDbtS2View, isMarkdownPreview };
+module.exports = { targets, workbench, evaluate, hoverText, press, type, keys, hover, click, contextMenu, listRows, messages, isWorkbench, isLineageView, isDbtS2View, isMarkdownPreview };

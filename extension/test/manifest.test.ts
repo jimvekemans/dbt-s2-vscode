@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { actionGroups, commandRows, planCommandRows, type ActionsSnapshot } from "../src/actionsText";
 import { PANEL_VIEW_KEYS } from "../src/panelTabs";
 import { TOUR_STEPS } from "../src/tourText";
 
@@ -263,4 +264,126 @@ test("the tour opens from the palette, and its setting is on by default and set 
   assert.equal(setting.type, "boolean");
   assert.equal(setting.default, true);
   assert.equal(setting.scope, "application");
+});
+
+// The Actions view of the side bar: the one view of its container, a native tree whose rows are commands, held complete by the tests below.
+const modelLive: ActionsSnapshot = { connection: "live", target: "dev", editor: "model", file: "stg_orders.sql", packagesMissing: false, queriesRunning: 0, mac: false };
+/** The editors and connections that between them show every row: a model and scratch SQL while live, neither while offline, packages missing and a failed Go Live, a Go Live that is on its way. */
+const ACTION_SNAPSHOTS: ActionsSnapshot[] = [
+  modelLive,
+  { ...modelLive, editor: "scratch", file: "checks.sql" },
+  { ...modelLive, editor: "other", file: "", connection: "offline" },
+  { ...modelLive, connection: "failed", packagesMissing: true },
+  { ...modelLive, connection: "connecting" },
+];
+/** The rows of the groups, and the three commands the plan's branch draws under the Explain row. */
+const actionRows = [...ACTION_SNAPSHOTS.flatMap((snapshot) => commandRows(actionGroups(snapshot))), ...planCommandRows()];
+const actionCommands = new Set(actionRows.map((r) => r.command));
+
+/** The commands of the Command Palette that no row of the view stands for, each with its reason. */
+const NOT_ROWS: Record<string, string> = {
+  "dbtS2.switchCompiledVersion": "acts on the compiled SQL tab beside a model and sits in that tab's title: no other editor can use it",
+  "dbtS2.copyImpactReport": "has nothing to copy until Show Column Impact made a report, and that command offers Copy as Markdown itself",
+  "dbtS2.explainRule": "asks which rule in a quick pick and belongs to the light bulb of a finding, which passes the rule",
+  "dbtS2.createCheckpoint": "a button in the title of the Modified tab, whose list it changes",
+  "dbtS2.deleteCheckpoint": "a button in the title of the Modified tab: it deletes the checkpoint selected there",
+  "dbtS2.refreshModified": "a button in the title of the Modified tab, whose list it reads again",
+  "dbtS2.changeStateFolder": "sets the folder that the Modified tab compares with, from that tab",
+  "dbtS2.addSource": "declares one table, typed or from the light bulb of an unknown table; Add Missing Sources is the row that opens the same tab",
+};
+
+function paletteCommands(): string[] {
+  const hidden = manifest.contributes.menus.commandPalette.filter((m: { when?: string }) => m.when === "false").map((m: { command: string }) => m.command);
+  return contributedCommands.filter((command) => !hidden.includes(command));
+}
+
+test("the Actions view is the only view of the dbt S2 container", () => {
+  const views: Array<{ id: string; name: string; when: string; initialSize?: number }> = manifest.contributes.views.dbtS2;
+  assert.deepEqual(views.map((v) => v.id), ["dbtS2.actions"]);
+  assert.equal(views[0].name, "Actions");
+  assert.equal(views[0].when, "dbtS2.active");
+  assert.equal("initialSize" in views[0], false, "one view has the whole container: it needs no size");
+  assert.ok(manifest.contributes.viewsContainers.activitybar.some((c: { id: string }) => c.id === "dbtS2"));
+});
+
+/** Every view id that a `when` clause names with `view` or `focusedView`, in a string of the manifest. */
+function viewsNamedBy(text: string): string[] {
+  return [...text.matchAll(/\b(?:view|focusedView)\s*(?:==|!=|===)\s*'?([A-Za-z][\w.-]*)'?/g)].map((match) => match[1]);
+}
+
+/** Every string of a JSON value, with the path that leads to it. */
+function stringsOf(value: unknown, at = "contributes"): Array<{ at: string; text: string }> {
+  if (typeof value === "string") return [{ at, text: value }];
+  if (Array.isArray(value)) return value.flatMap((each, index) => stringsOf(each, `${at}[${index}]`));
+  if (value && typeof value === "object") return Object.entries(value).flatMap(([key, each]) => stringsOf(each, `${at}.${key}`));
+  return [];
+}
+
+test("no menu, welcome text or `when` clause names a view that the package does not contribute", () => {
+  const welcome: Array<{ view: string }> = manifest.contributes.viewsWelcome ?? [];
+  for (const entry of welcome) assert.ok(contributedViews.includes(entry.view), `a welcome text for ${entry.view}, which is not a view of the package`);
+  let named = 0;
+  for (const { at, text } of stringsOf(manifest.contributes)) {
+    for (const view of viewsNamedBy(text)) {
+      named++;
+      assert.ok(contributedViews.includes(view), `${at} names the view ${view}, which the package does not contribute`);
+    }
+  }
+  assert.ok(named >= 4, `${named} views were read from the clauses`);
+  for (const event of manifest.activationEvents ?? []) {
+    if (typeof event === "string" && event.startsWith("onView:")) assert.ok(contributedViews.includes(event.slice("onView:".length)), event);
+  }
+});
+
+test("no code calls the focus command of a view that the package does not contribute", () => {
+  // `<view id>.focus` is a command VS Code makes for each view: calling it for a view that is no more does nothing.
+  const files = fs.readdirSync(dir("src"), { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file)).map((file) => `src/${file}`);
+  files.push("e2e/suite.cjs");
+  let calls = 0;
+  for (const file of files) {
+    for (const found of fs.readFileSync(dir(file), "utf8").matchAll(/["'`](dbtS2\.[A-Za-z]+)\.focus["'`]/g)) {
+      calls++;
+      assert.ok(contributedViews.includes(found[1]), `${file} calls ${found[1]}.focus, and ${found[1]} is not a view of the package`);
+    }
+  }
+  assert.ok(calls >= 5, `${calls} focus calls were read`);
+});
+
+test("every row of the Actions view runs a command that the package contributes", () => {
+  assert.ok(actionRows.length >= 50, `${actionRows.length} rows were read`);
+  for (const row of actionRows) assert.ok(contributedCommands.includes(row.command!), `${row.label}: ${row.command} is not a command of package.json`);
+});
+
+test("every command the Command Palette offers is a row of the Actions view, or stands in the list of those that are not, with its reason", () => {
+  const offered = paletteCommands();
+  assert.ok(offered.length >= 55, `${offered.length} commands are offered`);
+  const forgotten = offered.filter((command) => !actionCommands.has(command) && !(command in NOT_ROWS));
+  assert.deepEqual(forgotten, [], `add a row to src/actionsText.ts, or a reason to NOT_ROWS: ${forgotten.join(", ")}`);
+  // The list does not outlive what it excuses.
+  for (const [command, reason] of Object.entries(NOT_ROWS)) {
+    assert.ok(offered.includes(command), `${command} is not offered by the palette: take it off the list`);
+    assert.ok(!actionCommands.has(command), `${command} is a row: take it off the list`);
+    assert.ok(reason.length > 20, `${command}: say why`);
+  }
+  assert.ok(Object.keys(NOT_ROWS).length <= 12, "the list of exceptions is short");
+  // Commands kept out of the palette are no rows either: the tour steps and the status menu are not for a click here.
+  for (const command of contributedCommands) {
+    if (!offered.includes(command)) assert.ok(!actionCommands.has(command), `${command} is hidden from the palette`);
+  }
+});
+
+test("a row shows the icon its command has in the package, and the key its command has", () => {
+  const commands: Array<{ command: string; icon?: string }> = manifest.contributes.commands;
+  const keys: Array<{ command: string; key: string; mac?: string }> = manifest.contributes.keybindings;
+  for (const row of actionRows) {
+    const icon = commands.find((c) => c.command === row.command)?.icon;
+    if (icon) assert.equal(`$(${row.icon})`, icon, `${row.label}: the icon of ${row.command}`);
+  }
+  for (const mac of [false, true]) {
+    for (const row of commandRows(actionGroups({ ...modelLive, mac })).concat(commandRows(actionGroups({ ...modelLive, mac, editor: "scratch", file: "a.sql" })))) {
+      if (!/^(Ctrl|Cmd|Alt|Shift)\+/.test(row.description)) continue;
+      const bound = keys.filter((k) => k.command === row.command).map((k) => (mac ? (k.mac ?? k.key) : k.key).toLowerCase());
+      assert.ok(bound.includes(row.description.toLowerCase()), `${row.label} shows ${row.description}, but ${row.command} is bound to ${bound.join(", ")}`);
+    }
+  }
 });

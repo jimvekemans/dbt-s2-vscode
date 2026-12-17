@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 
 use s2_draft::ProjectNames;
 use s2_engine::ConnectionStatus;
-use s2_warehouse::{ConnectionDetails, StatementLog};
+use s2_warehouse::{Channel, ConnectionDetails, Lane, StatementLog};
 
 use crate::analysis::Analysis;
+use crate::cancel_token::CancelToken;
 use crate::errors::{LiveError, SharedBuildError};
 use crate::locks::lock;
-use crate::preview::{CancelToken, ConnectionSlot, LiveConnection, ScratchJob};
+use crate::preview::{ConnectionSlot, LiveConnection, ScratchJob};
 use crate::protocol::AcceptedTarget;
 use crate::scratch::prepare_target_names;
 use crate::scratch_run::{ScratchStatement, find_named_statement};
@@ -48,6 +49,18 @@ impl TargetPool {
         let closed = std::mem::take(&mut *lock(&self.open));
         for connection in closed.into_values() {
             let _ = connection.warehouse.close();
+        }
+    }
+
+    /// Ends the session of a query lane on the editor's connection and on every other
+    /// target's, so that it does not stay on the warehouse. A session with a statement
+    /// running is left alone.
+    pub fn close_lane(&self, lane: Lane) {
+        let live = lock(&self.live).clone();
+        let others: Vec<Arc<LiveConnection>> =
+            lock(&self.open).values().cloned().collect();
+        for connection in live.into_iter().chain(others) {
+            let _ = connection.warehouse.close_session(Channel::Query(lane));
         }
     }
 
@@ -139,6 +152,11 @@ impl RunTargets {
             kept: Mutex::new(BTreeMap::new()),
             pool,
         }
+    }
+
+    /// Ends the session of a query lane on every connection a run can use.
+    pub fn close_lane(&self, lane: Lane) {
+        self.pool.close_lane(lane);
     }
 
     /// Asked once per target and full read of the project. Only an answer is kept: a
@@ -314,6 +332,10 @@ mod tests {
         fn close(&self) -> Result<(), WarehouseError> {
             self.closed.fetch_add(1, Ordering::SeqCst);
             Ok(())
+        }
+
+        fn close_session(&self, channel: Channel) -> Result<(), WarehouseError> {
+            self.answers.close_session(channel)
         }
     }
 

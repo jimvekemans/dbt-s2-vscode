@@ -23,9 +23,9 @@ use s2_catalog::RelationKey;
 use s2_engine::{ConnectionStatus, EngineOptions, gather_offline_environment};
 use s2_lsp::{ConnectRequest, ResolvedTarget, SharedBuildError, WarehouseConnector};
 use s2_warehouse::{
-    CancelOutcome, Channel, ConnectionDetails, FakeAnswer, FakeWarehouse, QueryLimits,
-    QueryResult, ReadOnlySql, ResultShape, SettingValue, StoppedBy, Warehouse,
-    WarehouseError, list_columns_statement,
+    CancelOutcome, Channel, ConnectionDetails, FakeAnswer, FakeWarehouse, Lane,
+    QueryLimits, QueryResult, ReadOnlySql, ResultShape, SettingValue, StoppedBy,
+    Warehouse, WarehouseError, list_columns_statement,
 };
 use serde_json::{Value, json};
 
@@ -34,9 +34,12 @@ const DATABASE: &str = "dbt_s2_fixture";
 /// Run only the fresh-process half, with the project and cache it names.
 const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
+#[path = "live_session/queries.rs"]
+mod queries;
+
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 67] = [
+const TESTS: [Test; 65] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -207,10 +210,6 @@ const TESTS: [Test; 67] = [
         cancel_stops_the_rest_of_the_run,
     ),
     (
-        "a_new_run_replaces_the_running_one",
-        a_new_run_replaces_the_running_one,
-    ),
-    (
         "the_101st_statement_stops_the_whole_run_before_it_starts",
         the_101st_statement_stops_the_whole_run_before_it_starts,
     ),
@@ -279,10 +278,6 @@ const TESTS: [Test; 67] = [
         preview_is_answered_later_while_hover_stays_fast,
     ),
     (
-        "new_preview_replaces_the_running_one",
-        new_preview_replaces_the_running_one,
-    ),
-    (
         "go_offline_cancels_the_running_preview",
         go_offline_cancels_the_running_preview,
     ),
@@ -339,6 +334,7 @@ fn main() {
         .find(|argument| !argument.starts_with('-'));
     let selected: Vec<&Test> = TESTS
         .iter()
+        .chain(queries::TESTS.iter())
         .filter(|(name, _)| {
             filter
                 .as_ref()
@@ -535,6 +531,10 @@ impl Warehouse for SharedShop {
         self.closed.store(true, Ordering::SeqCst);
         self.shop.close()
     }
+
+    fn close_session(&self, channel: Channel) -> Result<(), WarehouseError> {
+        self.shop.close_session(channel)
+    }
 }
 
 /// Connects to the fake, or fails with the next queued error.
@@ -674,8 +674,11 @@ type Run = (Mutex<bool>, Condvar);
 struct ShopWarehouse {
     columns: FakeWarehouse,
     sent: Mutex<Vec<(Channel, String)>>,
-    /// Statements that run until cancelled, a check of the same text included.
-    running: Mutex<Vec<Arc<Run>>>,
+    /// Statements that run until cancelled, a check of the same text included, and the
+    /// channel each runs on.
+    running: Mutex<Vec<(Channel, Arc<Run>)>>,
+    /// The channels whose session was ended, in order.
+    closed_sessions: Mutex<Vec<Channel>>,
     /// Statements whose columns were asked for.
     described: Mutex<Vec<String>>,
     /// A table dropped since the lookup said it exists.
@@ -708,6 +711,7 @@ impl ShopWarehouse {
             columns: shop_warehouse(),
             sent: Mutex::new(Vec::new()),
             running: Mutex::new(Vec::new()),
+            closed_sessions: Mutex::new(Vec::new()),
             described: Mutex::new(Vec::new()),
             dropped: Mutex::new(None),
             unreadable: Mutex::new(None),
@@ -776,14 +780,30 @@ impl ShopWarehouse {
         .unwrap()
     }
 
+    /// A check that sleeps stops when cancelled, or after the time of a preview.
+    fn describe_until_cancelled(&self, sql: &str, channel: Channel) -> WarehouseError {
+        self.run_until_cancelled(sql, channel, &QueryLimits::preview())
+    }
+
     /// A statement holding `linger` takes half a second more to end once cancelled.
-    fn run_until_cancelled(&self, sql: &str, limits: &QueryLimits) -> WarehouseError {
+    fn run_until_cancelled(
+        &self,
+        sql: &str,
+        channel: Channel,
+        limits: &QueryLimits,
+    ) -> WarehouseError {
         let run = Arc::new((Mutex::new(false), Condvar::new()));
-        self.running.lock().unwrap().push(run.clone());
+        self.running.lock().unwrap().push((channel, run.clone()));
         let started = Instant::now();
         let mut cancelled = run.0.lock().unwrap();
-        while !*cancelled && started.elapsed() < limits.timeout {
-            let left = limits.timeout.saturating_sub(started.elapsed());
+        while !*cancelled {
+            let left = match limits.timeout.within() {
+                Some(limit) => limit.saturating_sub(started.elapsed()),
+                None => Duration::from_secs(60),
+            };
+            if left.is_zero() {
+                break;
+            }
             cancelled = run.1.wait_timeout(cancelled, left).unwrap().0;
         }
         let was_cancelled = *cancelled;
@@ -791,7 +811,7 @@ impl ShopWarehouse {
         self.running
             .lock()
             .unwrap()
-            .retain(|running| !Arc::ptr_eq(running, &run));
+            .retain(|(_, running)| !Arc::ptr_eq(running, &run));
         if was_cancelled && sql.contains("linger") {
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -884,11 +904,11 @@ impl Warehouse for ShopWarehouse {
                 Self::one_text(&plan_fixture("explain"))
             }
             _ if sql.starts_with("profile ") && sql.contains("sleep(") => {
-                return Err(self.run_until_cancelled(sql, limits));
+                return Err(self.run_until_cancelled(sql, channel, limits));
             }
             _ if sql == "show profile json" => Self::one_text(&plan_fixture("profile")),
             _ if sql.contains("sleep(") => {
-                return Err(self.run_until_cancelled(sql, limits));
+                return Err(self.run_until_cancelled(sql, channel, limits));
             }
             _ => Self::three_rows(),
         };
@@ -922,7 +942,7 @@ impl Warehouse for ShopWarehouse {
             return Err(rejected(1146, &message));
         }
         if sql.contains("sleep(") {
-            return Err(self.run_until_cancelled(sql, &QueryLimits::preview()));
+            return Err(self.describe_until_cancelled(sql, channel));
         }
         if sql.contains("linger") {
             std::thread::sleep(Duration::from_millis(1_500));
@@ -1007,22 +1027,29 @@ impl Warehouse for ShopWarehouse {
         &self,
         channel: Channel,
     ) -> Result<CancelOutcome, WarehouseError> {
-        if channel != Channel::Interactive {
-            return Ok(CancelOutcome::NothingRunning);
-        }
-        let running = self.running.lock().unwrap().clone();
-        if running.is_empty() {
-            return Ok(CancelOutcome::NothingRunning);
-        }
-        for run in running {
+        let running: Vec<Arc<Run>> = (self.running.lock().unwrap().iter())
+            .filter(|(on, _)| *on == channel)
+            .map(|(_, run)| run.clone())
+            .collect();
+        for run in &running {
             *run.0.lock().unwrap() = true;
             run.1.notify_all();
         }
-        Ok(CancelOutcome::Cancelled)
+        match running.is_empty() {
+            true => Ok(CancelOutcome::NothingRunning),
+            false => Ok(CancelOutcome::Cancelled),
+        }
     }
 
     fn close(&self) -> Result<(), WarehouseError> {
-        self.cancel_running(Channel::Interactive)?;
+        for channel in Channel::ALL {
+            self.cancel_running(channel)?;
+        }
+        Ok(())
+    }
+
+    fn close_session(&self, channel: Channel) -> Result<(), WarehouseError> {
+        self.closed_sessions.lock().unwrap().push(channel);
         Ok(())
     }
 }
@@ -1603,8 +1630,12 @@ fn preview_rows_of_a_model_and_a_cte() {
     client.wait_until_ready();
     client.request("dbtS2/goLive", accepted());
 
-    let id =
-        client.preview("models/marts/order_payments.sql", json!({"kind": "model"}));
+    let named = json!({"queryToken": "order-payments"});
+    let id = client.preview_with(
+        "models/marts/order_payments.sql",
+        json!({"kind": "model"}),
+        named.clone(),
+    );
     let result = client.wait_for_answer(&id).unwrap();
     assert_eq!(result["outcome"], "rows", "{result}");
     assert_eq!(
@@ -1638,9 +1669,10 @@ fn preview_rows_of_a_model_and_a_cte() {
     );
     assert_eq!(cell["text"].as_str().unwrap().len(), 2_500);
 
-    let id = client.preview(
+    let id = client.preview_with(
         "models/marts/order_payments.sql",
         json!({"kind": "at", "position": {"line": 12, "character": 8}}),
+        named,
     );
     let result = client.wait_for_answer(&id).unwrap();
     assert_eq!(result["cte"], "paid");
@@ -1664,8 +1696,16 @@ fn preview_rows_of_a_model_and_a_cte() {
             json!({"resultId": 1, "row": 0, "column": 1}),
         )
         .unwrap_err();
-    assert_eq!(replaced, "A newer preview replaced this result.");
+    assert_eq!(replaced, golden("queries-rows-not-kept"));
 
+    assert_one_table_lookup_per_preview_and_logged(&mut client, &connector);
+    client.shutdown();
+}
+
+fn assert_one_table_lookup_per_preview_and_logged(
+    client: &mut Client,
+    connector: &FakeConnector,
+) {
     let lookups: Vec<String> = connector
         .warehouse
         .sent()
@@ -1681,7 +1721,6 @@ fn preview_rows_of_a_model_and_a_cte() {
     assert_eq!(log["exists"], true);
     let logged = std::fs::read_to_string(log["path"].as_str().unwrap()).unwrap();
     assert!(logged.contains("select * from paid limit 3;"), "{logged}");
-    client.shutdown();
 }
 
 fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
@@ -1705,9 +1744,9 @@ fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
         .warehouse
         .sent()
         .into_iter()
-        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .filter(|(channel, _)| is_user_channel(*channel))
         .count();
-    assert_eq!(previews, 0, "nothing was sent on the interactive session");
+    assert_eq!(previews, 0, "nothing was sent on a session of the user's");
     client.shutdown();
 }
 
@@ -1875,27 +1914,19 @@ fn a_cancel_stops_the_look_up_of_the_shared_build() {
 
 fn a_look_up_of_the_shared_build_is_not_started_for_a_cancelled_request() {
     let (mut client, connector) = start_live_client("shared-cancelled-before");
-    let uri = open_scratch(
-        &mut client,
-        "select sleep(30) as linger;\nselect 1 as one;\n",
-    );
-    let run = |client: &mut Client, line: u32| {
-        let params = json!({"textDocument": {"uri": uri}, "character": 0, "line": line, "rowLimit": 2,
-                            "timeoutSeconds": 60});
-        client.send_request("dbtS2/runScratch", params)
-    };
-    let slow = run(&mut client, 0);
-    wait_until_running(&connector);
-    let queued = client.preview_with(
-        "models/marts/customer_orders.sql",
+    let file = "models/marts/customer_orders.sql";
+    let path = client.project.join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}\n")).unwrap();
+    let waiting = client.preview_with(
+        file,
         json!({"kind": "model"}),
         json!({"fallbackTarget": "slow"}),
     );
-    let fast = run(&mut client, 1);
-    client.wait_for_answer(&slow).unwrap();
-    let replaced = client.wait_for_answer(&queued).unwrap();
-    assert_eq!(replaced["outcome"], "cancelled", "{replaced}");
-    assert_eq!(client.wait_for_answer(&fast).unwrap()["outcome"], "rows");
+    std::thread::sleep(Duration::from_millis(300));
+    client.cancel(&waiting);
+    let cancelled = client.wait_for_answer(&waiting).unwrap();
+    assert_eq!(cancelled["outcome"], "cancelled", "{cancelled}");
     assert!(
         connector.shared_asks.lock().unwrap().is_empty(),
         "nothing was looked up for a request nobody waits for"
@@ -2543,7 +2574,7 @@ fn a_scratch_select_runs_through_the_guard() {
         .warehouse
         .sent()
         .into_iter()
-        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .filter(|(channel, _)| is_user_channel(*channel))
         .map(|(_, sql)| sql)
         .collect();
     assert_eq!(interactive, [sent]);
@@ -2718,7 +2749,7 @@ fn run_statement_answers_only_for_scratch_sql() {
         .warehouse
         .sent()
         .into_iter()
-        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .filter(|(channel, _)| is_user_channel(*channel))
         .count();
     assert_eq!(interactive, 0);
     std::fs::create_dir_all(client.project.join("analyses")).unwrap();
@@ -2857,7 +2888,7 @@ fn two_dashes_before_a_digit_are_no_comment_in_a_scratch_file() {
         .warehouse
         .sent()
         .into_iter()
-        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .filter(|(channel, _)| is_user_channel(*channel))
         .map(|(_, sql)| sql)
         .collect();
     assert_eq!(sent.len(), 2, "{sent:?}");
@@ -2893,9 +2924,7 @@ fn a_scratch_write_is_refused_with_its_reason() {
         .warehouse
         .sent()
         .into_iter()
-        .filter(|(channel, sql)| {
-            *channel == Channel::Interactive && sql.contains("delete")
-        })
+        .filter(|(channel, sql)| is_user_channel(*channel) && sql.contains("delete"))
         .count();
     assert_eq!(interactive, 0, "nothing of the write was sent");
     client.shutdown();
@@ -2972,13 +3001,20 @@ fn run_file(
     (end, steps_of(client, token))
 }
 
-/// What the interactive channel was sent, in order.
+/// Whether the statement is one of a person's own queries or an explain, and no
+/// metadata read: a query runs on a lane, a check, explain or profile on the interactive
+/// channel.
+fn is_user_channel(channel: Channel) -> bool {
+    matches!(channel, Channel::Interactive | Channel::Query(_))
+}
+
+/// What the person's own queries were sent, in order, whichever lane they ran on.
 fn interactive(connector: &FakeConnector) -> Vec<String> {
     connector
         .warehouse
         .sent()
         .into_iter()
-        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .filter(|(channel, _)| is_user_channel(*channel))
         .map(|(_, sql)| sql)
         .collect()
 }
@@ -3198,34 +3234,6 @@ fn cancel_stops_the_rest_of_the_run() {
         interactive(&connector).len(),
         2,
         "the statements after the cancelled one were not sent"
-    );
-    client.shutdown();
-}
-
-fn a_new_run_replaces_the_running_one() {
-    let (mut client, connector) = start_live_client("run-replaced");
-    let text = "select sleep(30);\nselect 2 as two;\n";
-    let uri = open_scratch(&mut client, text);
-    let first = start_run(&mut client, &uri, json!([]), "first");
-    wait_until_sent(&connector, "sleep(");
-    let quick = open_scratch_named(&mut client, "quick.sql", "select 7 as seven;\n");
-    let second = start_run(&mut client, &quick, json!([]), "second");
-    let old = client.wait_for_answer(&first).unwrap();
-    assert_eq!(old["ended"], "cancelled", "{old}");
-    let new = client.wait_for_answer(&second).unwrap();
-    assert_eq!(new["ended"], "finished", "{new}");
-    let old_results = results_of(&steps_of(&client, "first"));
-    assert_eq!(old_results[0]["outcome"], "cancelled");
-    assert_eq!(
-        old_results[1]["problem"]["message"],
-        golden("run-cancelled").replace("{n}", "1")
-    );
-    let new_results = results_of(&steps_of(&client, "second"));
-    assert_eq!(new_results[0]["outcome"], "rows");
-    assert_eq!(
-        interactive(&connector),
-        ["select sleep(30) limit 3", "select 7 as seven limit 3"],
-        "the second statement of the replaced run was never sent"
     );
     client.shutdown();
 }
@@ -3749,22 +3757,14 @@ fn a_profile_past_the_time_limit_is_stopped() {
     client.shutdown();
 }
 
-fn wait_until_running(connector: &FakeConnector) {
-    let started = Instant::now();
-    while connector.warehouse.running.lock().unwrap().is_empty() {
-        assert!(started.elapsed() < Duration::from_secs(20), "it never ran");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Waits until the interactive channel was sent a statement holding `text`, and it runs.
+/// Waits until a query was sent a statement holding `text`, and it runs.
 fn wait_until_sent(connector: &FakeConnector, text: &str) {
     let started = Instant::now();
     while !connector
         .warehouse
         .sent()
         .iter()
-        .any(|(channel, sql)| *channel == Channel::Interactive && sql.contains(text))
+        .any(|(channel, sql)| is_user_channel(*channel) && sql.contains(text))
     {
         assert!(
             started.elapsed() < Duration::from_secs(20),
@@ -3800,66 +3800,23 @@ fn a_crash_while_answering_costs_one_answer() {
 }
 
 fn a_replaced_profile_sends_nothing() {
-    let (mut client, connector) = start_live_client("profile-replaced");
-    let uri = open_scratch(
-        &mut client,
-        "select sleep(30) as linger;\nselect 1 as one;\n",
-    );
-    let run = |client: &mut Client, line: u32| {
-        let params = json!({"textDocument": {"uri": uri}, "character": 0, "line": line, "rowLimit": 2,
-                            "timeoutSeconds": 60});
-        client.send_request("dbtS2/runScratch", params)
-    };
-    let explained = plan(
-        &mut client,
-        "dbtS2/explainQuery",
-        "models/marts/customer_orders.sql",
-        60,
-    );
-    let profile = |client: &mut Client| {
-        profile_explained(client, "models/marts/customer_orders.sql", 60, &explained)
-    };
-    let slow = run(&mut client, 0);
-    wait_until_running(&connector);
-    let queued = profile(&mut client);
-    let fast = run(&mut client, 1);
-    assert_eq!(
-        client.wait_for_answer(&slow).unwrap()["outcome"],
-        "cancelled"
-    );
-    let replaced = client.wait_for_answer(&queued).unwrap();
-    assert_eq!(replaced["outcome"], "cancelled", "{replaced}");
-    assert_eq!(client.wait_for_answer(&fast).unwrap()["outcome"], "rows");
-
-    let slow = run(&mut client, 0);
-    wait_until_running(&connector);
-    let queued = run(&mut client, 1);
-    let fast = run(&mut client, 1);
-    client.wait_for_answer(&slow).unwrap();
-    let replaced = client.wait_for_answer(&queued).unwrap();
-    assert_eq!(replaced["outcome"], "cancelled", "{replaced}");
-    assert_eq!(client.wait_for_answer(&fast).unwrap()["outcome"], "rows");
-    let ones = connector
-        .warehouse
-        .sent()
-        .iter()
-        .filter(|(_, sql)| sql.contains("1 as one"))
-        .count();
-    assert_eq!(ones, 2, "the replaced run was not sent");
-
-    let path = client.project.join("models/marts/customer_orders.sql");
+    let (mut client, _connector) = start_live_client("profile-replaced");
+    let file = "models/marts/customer_orders.sql";
+    let explained = plan(&mut client, "dbtS2/explainQuery", file, 60);
+    let path = client.project.join(file);
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, format!("{text}\n")).unwrap();
     let started = Instant::now();
-    let waiting = profile(&mut client);
-    let fast = run(&mut client, 1);
+    let waiting = profile_explained(&mut client, file, 60, &explained);
+    let newer = explain_model(&mut client, file);
     let replaced = client.wait_for_answer(&waiting).unwrap();
     assert_eq!(replaced["outcome"], "cancelled", "{replaced}");
     assert!(
         started.elapsed() < Duration::from_secs(3),
         "taken out of the ones that wait"
     );
-    assert_eq!(client.wait_for_answer(&fast).unwrap()["outcome"], "rows");
+    client.cancel(&newer);
+    client.wait_for_answer(&newer).unwrap();
     std::thread::sleep(Duration::from_millis(5_500));
     let log = client.request("dbtS2/statementLog", Value::Null);
     let logged = std::fs::read_to_string(log["path"].as_str().unwrap()).unwrap();
@@ -3913,36 +3870,6 @@ fn preview_is_answered_later_while_hover_stays_fast() {
         "{header}"
     );
     assert!(connector.warehouse.running.lock().unwrap().is_empty());
-    client.shutdown();
-}
-
-fn new_preview_replaces_the_running_one() {
-    let (mut client, _connector) = start_live_with_slow_model("preview-replaced");
-    let slow = client.preview("models/marts/slow_orders.sql", json!({"kind": "model"}));
-    std::thread::sleep(Duration::from_millis(300));
-    let fast =
-        client.preview("models/marts/order_payments.sql", json!({"kind": "model"}));
-    let first = client.wait_for_answer(&slow).unwrap();
-    assert_eq!(first["outcome"], "cancelled");
-    let second = client.wait_for_answer(&fast).unwrap();
-    assert_eq!(second["outcome"], "rows");
-    assert_eq!(first["problem"], Value::Null, "the header says it");
-
-    let timed = client.preview_within(
-        "models/marts/slow_orders.sql",
-        json!({"kind": "model"}),
-        1,
-    );
-    let result = client.wait_for_answer(&timed).unwrap();
-    assert_eq!(result["outcome"], "timedOut");
-    assert_eq!(
-        result["header"],
-        "slow_orders · default · stopped after 1 s (time limit)"
-    );
-    assert_eq!(
-        result["problem"]["message"],
-        golden("preview-time-limit").replace("60 s", "1 s")
-    );
     client.shutdown();
 }
 

@@ -1,28 +1,29 @@
-// The Results panel: rows of a model or CTE, previewed through dbtS2/previewRows.
+// The Results panel: the queries of a model, a CTE or scratch SQL as a row of tabs, each with its rows from the server.
 
 import * as crypto from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { noLineageOf } from "./bridge";
-import type { AcceptedTarget } from "./generated/AcceptedTarget";
 import type { CellText } from "./generated/CellText";
 import type { CellTextParams } from "./generated/CellTextParams";
-import { CELL_TEXT, FORGET_WAREHOUSE_COLUMNS, PREVIEW_CTE_COMMAND, PREVIEW_MODEL_COMMAND, PREVIEW_ROWS, RUN_SCRATCH, RUN_SCRATCH_COMMAND, RUN_SCRATCH_FILE, STATEMENT_LOG } from "./generated/methods";
-import type { PreviewParams } from "./generated/PreviewParams";
+import { CELL_TEXT, FORGET_WAREHOUSE_COLUMNS, PREVIEW_CTE_COMMAND, PREVIEW_MODEL_COMMAND, RUN_SCRATCH_COMMAND, STATEMENT_LOG } from "./generated/methods";
 import type { PreviewResult } from "./generated/PreviewResult";
 import type { PreviewScope } from "./generated/PreviewScope";
-import type { RenderVariantName } from "./generated/RenderVariantName";
-import type { ScratchFileRunParams } from "./generated/ScratchFileRunParams";
-import type { ScratchRunStep } from "./generated/ScratchRunStep";
-import type { ScratchRunEnd } from "./generated/ScratchRunEnd";
-import type { ScratchRunParams } from "./generated/ScratchRunParams";
-import type { TextRange } from "./generated/TextRange";
 import type { StatementLog } from "./generated/StatementLog";
 import type { LiveMode } from "./live";
-import type { RunTargets } from "./runTarget";
-import { notSaidYes } from "./runTargetText";
 import { NOT_LIVE } from "./liveText";
 import { NotRunning, type ProjectServer, type Projects } from "./projects";
+import {
+  entryKey,
+  kindOfRun,
+  NO_QUERIES,
+  NO_QUERIES_MESSAGE,
+  NOT_THE_SELECTED,
+  queryPickItems,
+  QueryList,
+  uniqueTitles,
+  type QueriesView,
+} from "./queries";
+import { isScratch, QueryRun, timeoutSeconds, type Preview, type RunHost, type RunOn, type Scope } from "./queryRun";
 import { errorText } from "./reportDocuments";
 import {
   Latest,
@@ -38,50 +39,12 @@ import {
   type ResultsView,
   type ResultsWebviewMessage,
 } from "./results";
-import { ScratchRun } from "./scratchRun";
+import type { RunTargets } from "./runTarget";
+import { notSaidYes } from "./runTargetText";
+import { StatementMark } from "./statementMark";
 import type { ColumnTrace } from "./trace";
 
 const SENT_SCHEME = "dbt-s2-sent";
-
-/** A model or CTE previewed, the statement at a cursor of a scratch file run, or what is selected of it (the file when nothing is). */
-type Scope = PreviewScope | { kind: "scratch"; line: number; character: number } | { kind: "scratchFile"; selections: TextRange[] };
-
-interface Preview {
-  server: ProjectServer;
-  uri: vscode.Uri;
-  scope: Scope;
-  variant?: RenderVariantName;
-}
-
-/** A scratch statement's target when it is not the editor's, and where the user said yes to connecting. */
-interface RunOn {
-  name: string;
-  accepted: AcceptedTarget;
-}
-
-function modelName(uri: vscode.Uri): string {
-  return path.basename(uri.fsPath, ".sql");
-}
-
-function describe(preview: Preview, runOn: string | undefined): string {
-  const model = modelName(preview.uri);
-  switch (preview.scope.kind) {
-    case "model":
-      return `Previewing ${model}…`;
-    case "cte":
-      return `Previewing ${preview.scope.name} in ${model}…`;
-    case "at":
-      return `Previewing the CTE at line ${preview.scope.position.line + 1} of ${model}…`;
-    case "scratch":
-      return `Running line ${preview.scope.line + 1} of ${path.basename(preview.uri.path)}${runOn ? ` on ${runOn}` : ""}…`;
-    case "scratchFile":
-      return `Running ${path.basename(preview.uri.path)}${runOn ? ` on ${runOn}` : ""}…`;
-  }
-}
-
-const isScratch = (scope: Scope) => scope.kind === "scratch" || scope.kind === "scratchFile";
-
-const toRange = (range: TextRange) => new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
 
 /** A code lens passes a URI as text; menus and other commands pass a `Uri`. */
 function uriOf(arg: unknown): vscode.Uri | undefined {
@@ -92,31 +55,38 @@ function uriOf(arg: unknown): vscode.Uri | undefined {
 
 export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocumentContentProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined;
-  private state: ResultsView = { kind: "idle", live: false };
   private rowLimit: number;
   /** `dbtS2.live.binaryFormat`: how a binary column is shown until its header button switches it. */
   private binaryFormat: BinaryFormat;
-  private last: Preview | undefined;
-  private shown: { server: ProjectServer; result: PreviewResult } | undefined;
-  private waitingForLive: Preview | undefined;
-  private readonly latest = new Latest();
+  /** The queries, in the order they were made, and the one the panel shows. */
+  private readonly list = new QueryList<QueryRun>();
+  private readonly runNumbers = new Latest();
+  private queryIds = 0;
+  /** The server of the newest run: the idle screen asks it whether to say that dbt S2 must be live. */
+  private lastServer: ProjectServer | undefined;
   /** Runs asked for so far: a run that waits for a question is dropped when a newer one was asked for meanwhile. */
   private requests = 0;
   /** The look-up of another target that a run waits for: a newer run stops it. */
   private asking: vscode.CancellationTokenSource | undefined;
-  private running: { ticket: number; cancel: vscode.CancellationTokenSource } | undefined;
-  /** The run of a selection or a file that the panel shows. */
-  private scratchRun: ScratchRun | undefined;
-  /** The file of a run of a selection changed since it ran: its ranges no longer fit, so it is not rerun. */
-  private fileChanged = false;
+  /** What the idle screen last said about live mode. */
+  private idleLive = false;
+  /** The context keys and the size of the list as they were last announced. */
+  private announced = { hasResult: false, running: false, signature: "0/0" };
+  private readonly changedQueries = new vscode.EventEmitter<void>();
+  /** The list of queries, or how many of them run, changed. */
+  readonly onDidChangeQueries = this.changedQueries.event;
   /** Marks the statement of the entry that is open, in its editor. */
-  private readonly marked = vscode.window.createTextEditorDecorationType({
-    backgroundColor: new vscode.ThemeColor("editor.findMatchHighlightBackground"),
-    overviewRulerColor: new vscode.ThemeColor("editorOverviewRuler.findMatchForeground"),
-    overviewRulerLane: vscode.OverviewRulerLane.Center,
-  });
+  private readonly marks = new StatementMark();
   private readonly sent = new Map<string, string>();
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly host: RunHost = {
+    rowLimit: () => this.rowLimit,
+    around: (project, send) => this.projects.runs.around(project, send),
+    nextRun: () => this.runNumbers.begin(),
+    isSelected: (run) => this.list.selected === run,
+    changed: (run) => this.onQueryChanged(run),
+    resolved: (run) => this.onResolved(run),
+  };
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -143,41 +113,47 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         const active = vscode.window.activeTextEditor?.selection.active;
         const uri = uriOf(arg);
         const at = typeof line === "number" ? { line, character: typeof character === "number" ? character : 0 } : active && { line: active.line, character: active.character };
-        return this.runScratchIn(uri, at);
+        return this.runScratch(uri, at && { kind: "scratch", line: at.line, character: at.character });
       }),
       vscode.commands.registerCommand("dbtS2.runScratchFile", (arg?: unknown) => {
         const uri = uriOf(arg);
         const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri?.toString());
         const selected = (editor?.selections ?? []).filter((selection) => !selection.isEmpty);
-        return this.runScratchFileIn(uri, selected.map((s) => ({ start: { line: s.start.line, character: s.start.character }, end: { line: s.end.line, character: s.end.character } })));
+        return this.runScratch(uri, { kind: "scratchFile", selections: selected.map((s) => ({ start: { line: s.start.line, character: s.start.character }, end: { line: s.end.line, character: s.end.character } })) });
       }),
       vscode.commands.registerCommand("dbtS2.runScratchOnTarget", async (arg?: unknown) => {
         const uri = uriOf(arg);
         const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri?.toString());
         const at = editor?.selection.active;
-        if (await this.runTargets.choose(uri)) await this.runScratchIn(uri, at && { line: at.line, character: at.character });
+        if (await this.runTargets.choose(uri)) await this.runScratch(uri, at && { kind: "scratch", line: at.line, character: at.character });
       }),
       vscode.commands.registerCommand("dbtS2.cancelQuery", () => this.cancel()),
+      vscode.commands.registerCommand("dbtS2.showQueries", () => this.showQueries()),
       vscode.commands.registerCommand("dbtS2.showStatementLog", () => this.showStatementLog()),
       vscode.commands.registerCommand("dbtS2.forgetWarehouseColumns", () => this.forgetWarehouseColumns()),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration("dbtS2.live.rowLimit") || event.affectsConfiguration("dbtS2.live.binaryFormat")) {
+        if (event.affectsConfiguration("dbtS2.live.rowLimit") || event.affectsConfiguration("dbtS2.live.binaryFormat") || event.affectsConfiguration("dbtS2.live.timeoutSeconds")) {
           this.rowLimit = this.settingRowLimit();
           this.binaryFormat = this.settingBinaryFormat();
-          this.post(this.state);
+          this.post();
         }
       }),
       projects.onDidChange(() => this.onServerChange()),
-      this.marked,
+      this.marks,
+      this.changedQueries,
       vscode.workspace.onDidChangeTextDocument((event) => {
-        if (!this.last || event.document.uri.toString() !== this.last.uri.toString()) return;
-        this.clearMark();
-        if (event.contentChanges.length > 0) this.scratchRun?.fileChanged();
-        const selected = this.last.scope.kind === "scratchFile" && this.last.scope.selections.length > 0;
-        if (selected && event.contentChanges.length > 0 && !this.fileChanged) {
-          this.fileChanged = true;
-          this.post(this.state);
+        const uri = event.document.uri.toString();
+        const edited = event.contentChanges.length > 0;
+        let cannotRerun = false;
+        for (const entry of this.list.all) {
+          if (entry.preview.uri.toString() !== uri) continue;
+          const flipped = entry.documentChanged(edited);
+          if (entry === this.list.selected) {
+            this.marks.clear();
+            cannotRerun = flipped;
+          }
         }
+        if (cannotRerun) this.post();
       }),
     );
   }
@@ -189,15 +165,6 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
 
   private settingBinaryFormat(): BinaryFormat {
     return readBinaryFormat(vscode.workspace.getConfiguration("dbtS2").get("live.binaryFormat"));
-  }
-
-  private timeoutSeconds(server: ProjectServer): number {
-    const value = vscode.workspace.getConfiguration("dbtS2", server.folder.uri).get<number>("live.timeoutSeconds") ?? 60;
-    return Math.min(600, Math.max(1, Math.round(value)));
-  }
-
-  private fallbackTarget(server: ProjectServer): string {
-    return (vscode.workspace.getConfiguration("dbtS2", server.folder.uri).get<string>("live.fallbackTarget") ?? "").trim();
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -242,24 +209,183 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
 </html>`;
   }
 
-  private post(view: ResultsView): void {
-    this.state = view;
-    void this.send({ type: "view", view, rowLimit: this.rowLimit, fileChanged: this.fileChanged, run: this.running?.ticket ?? 0, binaryFormat: this.binaryFormat });
+  // What the webview is told
+
+  /** The row of tabs and the time limit of the open query. */
+  private queriesView(): QueriesView {
+    const entries = this.list.all;
+    if (entries.length === 0) return NO_QUERIES;
+    const titles = uniqueTitles(entries.map((entry) => entry.title));
+    const open = this.list.selected;
+    return {
+      tabs: entries.map((entry, index) => entry.tab(titles[index])),
+      selected: open?.id ?? null,
+      keepAlive: open?.keepAlive ?? false,
+      timeoutSeconds: open ? (open.running ? open.timeoutSeconds : timeoutSeconds(open.preview.server)) : NO_QUERIES.timeoutSeconds,
+      stopsAt: open?.stopsAt ?? null,
+    };
+  }
+
+  /** The open query's view, and the row of tabs with it. */
+  private post(): void {
+    const open = this.list.selected;
+    void this.send({
+      type: "view",
+      view: open?.view ?? this.idleView(),
+      rowLimit: this.rowLimit,
+      fileChanged: open?.fileChanged ?? false,
+      run: open?.running ? open.ticket : 0,
+      binaryFormat: this.binaryFormat,
+      queries: this.queriesView(),
+    });
   }
 
   private send(message: ResultsHostMessage): Thenable<boolean> | undefined {
     return this.view?.webview.postMessage(message);
   }
 
+  private idleView(): ResultsView {
+    this.idleLive = this.isLive(this.lastServer ?? this.projects.active());
+    return { kind: "idle", live: this.idleLive };
+  }
+
   private isLive(server: ProjectServer | undefined): boolean {
     return server?.status?.connection.phase === "live";
   }
 
-  private onServerChange(): void {
-    const server = this.last?.server ?? this.projects.active();
-    if (this.state.kind === "idle" && this.state.live !== this.isLive(server)) this.post({ kind: "idle", live: this.isLive(server) });
-    else if (this.state.kind === "offline" && this.isLive(server)) this.post({ kind: "idle", live: true });
+  /** The context keys of the open query, and the event for what shows how many queries run: said when one changed. */
+  private announce(): void {
+    const running = this.list.runningCount;
+    const now = { hasResult: typeof this.list.selected?.shown?.result.sql === "string", running: running > 0, signature: `${running}/${this.list.all.length}` };
+    const setKey = (key: string, value: boolean) => void vscode.commands.executeCommand("setContext", key, value);
+    if (now.hasResult !== this.announced.hasResult) setKey("dbtS2.hasResult", now.hasResult);
+    if (now.running !== this.announced.running) setKey("dbtS2.queriesRunning", now.running);
+    if (now.signature !== this.announced.signature) this.changedQueries.fire();
+    this.announced = now;
   }
+
+  /** How many queries run on the warehouse now. */
+  queriesRunning(): number {
+    return this.list.runningCount;
+  }
+
+  private onQueryChanged(run: QueryRun): void {
+    this.announce();
+    if (run === this.list.selected) this.post();
+    // Another query than the open one: only the row of tabs goes, and the rows of the open query need not travel again.
+    else void this.send({ type: "queries", queries: this.queriesView() });
+  }
+
+  /** The CTE at a cursor turned out to be one scope: an entry that held the same one is this query run before, and goes. */
+  private onResolved(run: QueryRun): void {
+    const { server, uri, scope } = run.preview;
+    for (const same of this.list.rekey(run, entryKey(server.projectDir, uri.toString(), scope))) same.close();
+  }
+
+  private onServerChange(): void {
+    // A run that waited for live mode is answered by going live: the idle screen comes back, as it did with one query.
+    let dropped = false;
+    for (const entry of [...this.list.all]) {
+      if (entry.view.kind !== "offline" || entry.running || !this.isLive(entry.preview.server)) continue;
+      this.list.close(entry.id);
+      entry.close();
+      dropped = true;
+    }
+    if (dropped) {
+      this.announce();
+      this.post();
+    } else if (!this.list.selected && this.isLive(this.lastServer ?? this.projects.active()) !== this.idleLive) this.post();
+  }
+
+  // Entries
+
+  private create(preview: Preview, key: string | undefined): QueryRun {
+    const entry = new QueryRun(`q${++this.queryIds}`, preview, this.host);
+    entry.key = key;
+    // The oldest ended entries make room: the server forgets their rows.
+    for (const gone of this.list.add(entry)) gone.close();
+    return entry;
+  }
+
+  /**
+   * The entry a run goes into: the one it runs again, else the one the entry rules name, else a new one. Only a run again
+   * keeps what Keep alive was set to; a new query starts with its time limit.
+   */
+  private claim(preview: Preview, again: QueryRun | undefined): QueryRun {
+    const key = entryKey(preview.server.projectDir, preview.uri.toString(), preview.scope);
+    const same = again && this.list.find(again.id);
+    const entry = same ?? this.list.reusable(key, kindOfRun(preview.scope)) ?? this.create(preview, key);
+    if (!same) entry.keepAlive = false;
+    entry.preview = preview;
+    return entry;
+  }
+
+  /** The entry becomes the open one: a new run, or the user's choice of a tab. The caller tells the webview. */
+  private select(entry: QueryRun): void {
+    if (this.list.selected !== entry) {
+      this.marks.clear();
+      this.list.select(entry.id);
+      this.restoreMark();
+    }
+    entry.unseen = false;
+  }
+
+  /** The user opens a tab, or picks a query. */
+  private open(entry: QueryRun): void {
+    this.select(entry);
+    this.announce();
+    this.post();
+  }
+
+  private closeQuery(id: string): void {
+    const entry = this.list.find(id);
+    if (!entry) return;
+    const wasOpen = this.list.selected === entry;
+    if (wasOpen) this.marks.clear();
+    this.list.close(id);
+    entry.close();
+    if (wasOpen) {
+      const next = this.list.selected;
+      if (next) next.unseen = false;
+      this.restoreMark();
+    }
+    this.announce();
+    this.post();
+  }
+
+  private async showQueries(): Promise<void> {
+    const open = this.queriesView();
+    if (open.tabs.length === 0) {
+      void vscode.window.showInformationMessage(NO_QUERIES_MESSAGE);
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(queryPickItems(open.tabs, Date.now()), { title: "dbt S2: queries", placeHolder: "The query the Results panel shows" });
+    const entry = picked && this.list.find(picked.id);
+    if (!entry) return;
+    this.open(entry);
+    await this.reveal();
+  }
+
+  private cancel(): void {
+    const open = this.list.selected;
+    if (open?.running) open.cancel();
+    else if (this.list.runningCount > 0) void vscode.window.showInformationMessage(NOT_THE_SELECTED);
+  }
+
+  /** The user chose an entry of the strip: the panel shows it, and the editor shows its statement. */
+  private async openEntry(index: number): Promise<void> {
+    const entry = this.list.selected;
+    const range = entry?.openEntry(index);
+    if (entry && range) await this.marks.show(entry.preview.uri, range, true);
+  }
+
+  /** The query that is shown again gets the mark it had, where its file is shown. */
+  private restoreMark(): void {
+    const open = this.list.selected;
+    if (open?.mark) void this.marks.show(open.preview.uri, open.mark, false);
+  }
+
+  // Runs
 
   private async reveal(): Promise<void> {
     if (this.view) {
@@ -280,37 +406,33 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     await this.run({ server, uri, scope });
   }
 
-  private async runScratchIn(uri: vscode.Uri | undefined, at: { line: number; character: number } | undefined): Promise<void> {
+  /** Scratch SQL runs in the project its document belongs to; `scope` is none when there is no cursor to run at. */
+  private async runScratch(uri: vscode.Uri | undefined, scope: Scope | undefined): Promise<void> {
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri?.toString());
     const route = this.projects.routeFor(document);
-    if (!uri || !route || at === undefined) {
+    if (!uri || !route || !scope) {
       void vscode.window.showInformationMessage("dbt S2 runs scratch SQL: open a .sql file that is no model of a dbt project first.");
       return;
     }
-    await this.run({ server: route.server, uri, scope: { kind: "scratch", line: at.line, character: at.character } });
+    await this.run({ server: route.server, uri, scope });
   }
 
-  private async runScratchFileIn(uri: vscode.Uri | undefined, selections: TextRange[]): Promise<void> {
-    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri?.toString());
-    const route = this.projects.routeFor(document);
-    if (!uri || !route) {
-      void vscode.window.showInformationMessage("dbt S2 runs scratch SQL: open a .sql file that is no model of a dbt project first.");
-      return;
-    }
-    await this.run({ server: route.server, uri, scope: { kind: "scratchFile", selections } });
+  /** Shows a failure of a run that never reached the server, in the entry the run would have used. */
+  private refuse(preview: Preview, again: QueryRun | undefined, show: (entry: QueryRun) => void): void {
+    const entry = this.claim(preview, again);
+    this.select(entry);
+    show(entry);
   }
 
-  private async run(preview: Preview): Promise<void> {
+  /** `again`: the entry that is run again; a run of a new thing finds its entry by the entry rules. */
+  private async run(preview: Preview, again?: QueryRun): Promise<void> {
     const { server } = preview;
-    this.last = preview;
+    this.lastServer = server;
     const request = ++this.requests;
     this.asking?.cancel();
     await this.reveal();
-    if (!server.running) return this.post({ kind: "error", message: new NotRunning(server).message });
-    if (!this.isLive(server)) {
-      this.waitingForLive = preview;
-      return this.post({ kind: "offline", message: NOT_LIVE });
-    }
+    if (!server.running) return this.refuse(preview, again, (entry) => entry.show({ kind: "error", message: new NotRunning(server).message }));
+    if (!this.isLive(server)) return this.refuse(preview, again, (entry) => entry.show({ kind: "offline", message: NOT_LIVE }));
     const runOn = isScratch(preview.scope) ? this.runTargets.otherTarget(server, preview.uri) : undefined;
     let target: RunOn | undefined;
     if (runOn) {
@@ -320,188 +442,68 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
       try {
         const accepted = await this.runTargets.accept(server, runOn, asking.token);
         if (request !== this.requests) return;
-        if (!accepted) return this.showFailure(preview, new Error(notSaidYes(runOn)));
+        if (!accepted) return this.refuse(preview, again, (entry) => entry.fail(new Error(notSaidYes(runOn))));
         target = { name: runOn, accepted };
       } catch (error) {
-        if (request === this.requests) this.showFailure(preview, error);
+        if (request === this.requests) this.refuse(preview, again, (entry) => entry.fail(error));
         return;
       } finally {
         if (this.asking === asking) this.asking = undefined;
         asking.dispose();
       }
     }
-    const ticket = this.latest.begin();
-    const cancel = new vscode.CancellationTokenSource();
-    this.running = { ticket, cancel };
-    this.post({ kind: "running", what: describe(preview, runOn), startedAt: Date.now() });
-    this.clearMark();
-    this.scratchRun = undefined;
-    this.fileChanged = false;
-    if (preview.scope.kind === "scratchFile") return this.runStatements(preview, preview.scope.selections, ticket, cancel, target);
-    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === preview.uri.toString());
-    let result: PreviewResult;
-    try {
-      result = await this.projects.runs.around(server.projectDir, () => this.ask(preview, document, cancel.token, target));
-    } catch (error) {
-      if (!this.latest.isCurrent(ticket)) return;
-      return this.showFailure(preview, error);
-    } finally {
-      if (this.running?.ticket === ticket) this.running = undefined;
-      cancel.dispose();
-    }
-    // A newer preview replaced this one; the server has stopped it.
-    if (!this.latest.isCurrent(ticket)) return;
-    if (this.last === preview && !isScratch(preview.scope)) {
-      this.last = { ...preview, scope: result.cte ? { kind: "cte", name: result.cte } : { kind: "model" } };
-    }
-    this.setShown({ server, result });
-    this.post({ kind: "result", result });
-  }
-
-  /** The statements of a selection or a file: the panel follows them as the server tells each one. */
-  private async runStatements(
-    preview: Preview,
-    selections: TextRange[],
-    ticket: number,
-    cancel: vscode.CancellationTokenSource,
-    runOn: RunOn | undefined,
-  ): Promise<void> {
-    const { server, uri } = preview;
-    const progressToken = crypto.randomUUID();
-    const listener = server.onDidProgressRun((progress) => {
-      if (progress.progressToken === progressToken && this.latest.isCurrent(ticket)) this.onProgress(server, progress.step);
-    });
-    try {
-      const params: ScratchFileRunParams = { textDocument: { uri: uri.toString() }, selections, rowLimit: this.rowLimit, timeoutSeconds: this.timeoutSeconds(server), progressToken };
-      if (runOn) {
-        params.target = runOn.name;
-        params.accepted = runOn.accepted;
-      }
-      const end = await this.projects.runs.around(server.projectDir, () => server.request<ScratchRunEnd>(RUN_SCRATCH_FILE, params, cancel.token));
-      if (!this.latest.isCurrent(ticket)) return;
-      this.scratchRun?.end(end);
-      this.showRun(server);
-    } catch (error) {
-      if (!this.latest.isCurrent(ticket)) return;
-      this.scratchRun = undefined;
-      this.showFailure(preview, error);
-    } finally {
-      listener.dispose();
-      if (this.running?.ticket === ticket) this.running = undefined;
-      cancel.dispose();
-    }
-  }
-
-  private onProgress(server: ProjectServer, step: ScratchRunStep): void {
-    if (step.kind === "planned") this.scratchRun = new ScratchRun(step.file, step.target, step.statements);
-    else this.scratchRun?.apply(step, Date.now());
-    this.showRun(server);
-  }
-
-  /** What the panel shows of the run, and what the actions on a result act on. */
-  private showRun(server: ProjectServer): void {
-    const run = this.scratchRun;
-    if (!run) return;
-    const result = run.resultOf(run.open);
-    this.setShown(result ? { server, result } : undefined);
-    this.post(run.view(Date.now()));
-  }
-
-  /** The user chose an entry of the strip: the panel shows it, and the editor shows its statement without taking the focus. */
-  private async openEntry(index: number): Promise<void> {
-    const run = this.scratchRun;
-    const preview = this.last;
-    if (!run || !preview) return;
-    run.choose(index);
-    this.showRun(preview.server);
-    const range = run.rangeOf(run.open);
-    if (range) await this.markStatement(preview.uri, toRange(range));
-  }
-
-  private async markStatement(uri: vscode.Uri, range: vscode.Range): Promise<void> {
-    let editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri.toString());
-    if (!editor) {
-      const document = await vscode.workspace.openTextDocument(uri);
-      editor = await vscode.window.showTextDocument(document, { preserveFocus: true, preview: false });
-    }
-    editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-    editor.setDecorations(this.marked, [range]);
-  }
-
-  private clearMark(): void {
-    for (const editor of vscode.window.visibleTextEditors) editor.setDecorations(this.marked, []);
-  }
-
-  private showFailure(preview: Preview, error: unknown): void {
-    const message = noLineageOf(error)?.message ?? errorText(error);
-    if (message.includes(NOT_LIVE)) {
-      this.waitingForLive = preview;
-      return this.post({ kind: "offline", message: NOT_LIVE });
-    }
-    this.post({ kind: "error", message });
-  }
-
-  /** `runOn`: for a scratch statement, the target it runs on when that is not the editor's. */
-  private async ask(
-    preview: Preview,
-    document: vscode.TextDocument | undefined,
-    token: vscode.CancellationToken,
-    runOn: RunOn | undefined,
-  ): Promise<PreviewResult> {
-    const { server, scope } = preview;
-    const uri = preview.uri.toString();
-    const timeoutSeconds = this.timeoutSeconds(server);
-    if (scope.kind === "scratchFile") throw new Error("A run of several statements goes through runStatements.");
-    if (scope.kind === "scratch") {
-      const params: ScratchRunParams = { textDocument: { uri }, line: scope.line, character: scope.character, rowLimit: this.rowLimit, timeoutSeconds };
-      if (runOn) {
-        params.target = runOn.name;
-        params.accepted = runOn.accepted;
-      }
-      return server.request<PreviewResult>(RUN_SCRATCH, params, token);
-    }
-    const params: PreviewParams = { textDocument: { uri }, scope, rowLimit: this.rowLimit, timeoutSeconds, unsaved: document?.isDirty ?? false };
-    const fallbackTarget = this.fallbackTarget(server);
-    if (fallbackTarget) params.fallbackTarget = fallbackTarget;
-    if (preview.variant) params.variant = preview.variant;
-    return server.request<PreviewResult>(PREVIEW_ROWS, params, token);
-  }
-
-  private cancel(): void {
-    this.running?.cancel.cancel();
+    const entry = this.claim(preview, again);
+    this.marks.clear();
+    this.select(entry);
+    await entry.start(preview, target);
   }
 
   private async onMessage(message: ResultsWebviewMessage): Promise<void> {
+    const open = this.list.selected;
     switch (message.type) {
-      case "ready": {
-        if (this.state.kind === "idle") this.state = { kind: "idle", live: this.isLive(this.last?.server ?? this.projects.active()) };
-        this.post(this.state);
+      case "ready":
+        this.post();
         return;
-      }
       case "rerun":
-        if (this.last && !this.fileChanged) await this.run(this.last);
+        if (open && !open.fileChanged) await this.run(open.preview, open);
         return;
       case "cancel":
         return this.cancel();
       case "goLive": {
-        const preview = this.waitingForLive ?? this.last;
-        const server = preview?.server ?? (await this.projects.choose());
+        const waiting = open?.view.kind === "offline" ? open : undefined;
+        const server = waiting?.preview.server ?? (await this.projects.choose());
         if (!server) return;
         const live = await this.live.goLiveFor(server);
-        this.waitingForLive = undefined;
-        if (live && preview) await this.run(preview);
-        else if (live) this.post({ kind: "idle", live: true });
+        if (live && waiting) await this.run(waiting.preview, waiting);
+        else if (live) this.post();
         return;
       }
       case "openEntry":
         return this.openEntry(message.index);
-      case "rowLimit":
-        this.rowLimit = message.rowLimit;
-        if (this.last && !this.fileChanged && (this.state.kind === "result" || (this.state.kind === "run" && this.state.run.elapsedMs !== undefined))) await this.run(this.last);
-        else this.post(this.state);
+      case "selectQuery": {
+        const entry = this.list.find(message.id);
+        if (entry && entry !== open) this.open(entry);
         return;
+      }
+      case "closeQuery":
+        return this.closeQuery(message.id);
+      case "keepAlive":
+        open?.setKeepAlive(message.on);
+        return;
+      case "rerunKeptAlive":
+        if (!open) return;
+        open.setKeepAlive(true);
+        if (!open.fileChanged && !open.running) await this.run(open.preview, open);
+        return;
+      case "rowLimit": {
+        this.rowLimit = message.rowLimit;
+        const ended = open?.view.kind === "result" || (open?.view.kind === "run" && open.view.run.elapsedMs !== undefined);
+        if (open && ended && !open.fileChanged) await this.run(open.preview, open);
+        else this.post();
+        return;
+      }
       case "variant":
-        if (this.last) await this.run({ ...this.last, variant: message.variant });
+        if (open) await this.run({ ...open.preview, variant: message.variant }, open);
         return;
       case "copy":
         await vscode.env.clipboard.writeText(message.text);
@@ -515,14 +517,14 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
       case "saveCsv":
         return this.saveCsv(message.textColumns);
       case "trace": {
-        const shown = this.shown;
+        const shown = open?.shown;
         const column = shown?.result.page?.columns[message.column];
         if (!shown || !column || !shown.result.node) return;
         await this.trace.showColumn(shown.server, { node: shown.result.node, display: shown.result.model, column: column.name.toLowerCase() });
         return;
       }
       case "cellText": {
-        const server = this.shown?.server;
+        const server = open?.shown?.server;
         if (!server) return;
         const params: CellTextParams = { resultId: message.resultId, row: message.row, column: message.column };
         try {
@@ -538,13 +540,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
 
   /** The result on screen, with the project it was asked of. */
   shownResult(): { server: ProjectServer; result: PreviewResult } | undefined {
-    return this.shown;
-  }
-
-  /** `dbtS2.hasResult`: Bookmark Query is offered while the panel shows a statement. */
-  private setShown(shown: { server: ProjectServer; result: PreviewResult } | undefined): void {
-    this.shown = shown;
-    void vscode.commands.executeCommand("setContext", "dbtS2.hasResult", typeof shown?.result.sql === "string");
+    return this.list.selected?.shown;
   }
 
   provideTextDocumentContent(uri: vscode.Uri): string {
@@ -552,7 +548,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   }
 
   private async openSql(): Promise<void> {
-    const result = this.shown?.result;
+    const result = this.shownResult()?.result;
     if (!result) return;
     if (result.sql === null) {
       void vscode.window.showInformationMessage("dbt S2 could not build a statement for this preview, so there is no SQL to show.");
@@ -568,7 +564,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
 
   /** The rows the panel shows, in a file the user picks; the binary columns of `textColumns` as text, as they are shown. */
   private async saveCsv(textColumns: number[]): Promise<void> {
-    const shown = this.shown;
+    const shown = this.shownResult();
     const page = shown?.result.page;
     if (!shown || !page) return;
     const name = shown.result.cte ? `${shown.result.model}.${shown.result.cte}` : shown.result.model;
@@ -614,7 +610,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   }
 
   dispose(): void {
-    this.running?.cancel.dispose();
+    for (const entry of this.list.all) entry.dispose();
     for (const d of this.disposables) d.dispose();
   }
 }

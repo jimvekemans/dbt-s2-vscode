@@ -21,4 +21,14 @@ target?: string, accepted?: AcceptedTarget,
 /**
  * Names this run in its progress.
  */
-progressToken: string, };
+progressToken: string, 
+/**
+ * Names this run in `dbtS2/keepQueryAlive` and `dbtS2/closeQuery`, and the rows
+ * kept for it. Absent: the server names it, and nothing can switch its limit.
+ */
+queryToken?: string, 
+/**
+ * The query starts with no time limit; `timeoutSeconds` is the limit it gets when
+ * that is switched off.
+ */
+keepAlive: boolean, };

@@ -1,14 +1,15 @@
-//! The live worker: runs one preview at a time on the interactive channel and answers
-//! its request when the rows are in, the statement was refused or failed, or the
+//! The live worker: runs checks, explains and profiles on the interactive channel, one at
+//! a time, and starts a thread for each query, which runs on a lane of its own. Each
+//! request is answered when the rows are in, the statement was refused or failed, or the
 //! request was cancelled. The main thread never waits on it.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
-use lsp_server::RequestId;
+use lsp_server::{RequestId, Response};
 use lsp_types::MessageType;
 use s2_draft::FilledCall;
 use s2_live::{
@@ -20,14 +21,15 @@ use s2_live::{
 };
 use s2_project::NodeId;
 use s2_warehouse::{
-    Channel, ConnectionDetails, QueryLimits, QueryResult, ReadOnlySql, Warehouse,
-    WarehouseError,
+    ConnectionDetails, QueryLimits, QueryResult, ReadOnlySql, Warehouse, WarehouseError,
 };
 
 use crate::analysis::Analysis;
 use crate::buffer::describe_panic;
+use crate::cancel_token::CancelToken;
 use crate::check::{CheckDone, CheckJob, run_check};
 use crate::errors::{LiveError, SharedBuildError};
+use crate::kept_rows::{KeptResult, KeptSlot};
 use crate::live::{describe_connection_target, prepare_response};
 use crate::locks::lock;
 use crate::plan::{PlanJob, run_plan};
@@ -35,6 +37,7 @@ use crate::protocol::{
     CellKind, PreviewOutcome, PreviewParams, PreviewProblem, PreviewResult,
     PreviewScope, RenderVariantName, ResultCell, ResultColumn, ResultPage,
 };
+use crate::query_lanes::QuerySeat;
 use crate::reports::name_of_variant;
 use crate::run_target::{OtherTarget, ReadCount, RunTargets};
 use crate::scratch_file_run::{RunContext, RunPlan, run_statements};
@@ -43,25 +46,6 @@ use crate::worker::WorkerEvent;
 use crate::{SharedBuildRequest, WarehouseConnector};
 use s2_warehouse::prepare_read_only_statement;
 
-/// When a cancel is sent again while the statement has not ended: a cancel that
-/// arrives before the statement reaches the server finds nothing to stop. After the
-/// last step, every second.
-const CANCEL_BACKOFF: [Duration; 4] = [
-    Duration::from_millis(50),
-    Duration::from_millis(100),
-    Duration::from_millis(200),
-    Duration::from_millis(400),
-];
-const CANCEL_REPEAT: Duration = Duration::from_secs(1);
-
-/// The wait before the cancel after the `sent`-th one.
-fn wait_before_resending(sent: usize) -> Duration {
-    CANCEL_BACKOFF
-        .get(sent.saturating_sub(1))
-        .copied()
-        .unwrap_or(CANCEL_REPEAT)
-}
-
 /// The connection the metadata worker opened, shared with the live worker.
 pub struct LiveConnection {
     pub warehouse: Arc<dyn Warehouse>,
@@ -69,44 +53,6 @@ pub struct LiveConnection {
 }
 
 pub type ConnectionSlot = Arc<Mutex<Option<Arc<LiveConnection>>>>;
-
-/// The rows of a preview, so a shortened cell can be read whole.
-pub struct KeptResult {
-    pub result_id: u32,
-    pub result: QueryResult,
-}
-
-/// The rows of the last preview, or of every statement of the last run.
-#[derive(Default)]
-pub struct KeptResults {
-    results: Vec<KeptResult>,
-}
-
-impl KeptResults {
-    /// Only this one stays: a newer preview replaces what was kept.
-    pub fn keep_alone(&mut self, kept: KeptResult) {
-        self.results = vec![kept];
-    }
-
-    /// Stays beside the others of the run.
-    pub fn keep_with_run(&mut self, kept: KeptResult) {
-        self.results.push(kept);
-    }
-
-    pub fn forget_all(&mut self) {
-        self.results.clear();
-    }
-
-    pub fn find(&self, result_id: u32) -> Option<&KeptResult> {
-        self.results.iter().find(|kept| kept.result_id == result_id)
-    }
-
-    pub fn held_bytes(&self) -> usize {
-        self.results.iter().map(|kept| kept.result.bytes).sum()
-    }
-}
-
-pub type KeptSlot = Arc<Mutex<KeptResults>>;
 
 /// Whether a statement's rows replace what was kept or stay beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,85 +66,6 @@ pub(crate) enum Keeping {
 pub(crate) enum SizeLimit {
     Own,
     Run,
-}
-
-/// Set by the main thread; watched while the statement runs.
-#[derive(Default)]
-pub struct CancelToken {
-    state: Mutex<TokenState>,
-    wake: Condvar,
-}
-
-#[derive(Default)]
-struct TokenState {
-    cancelled: bool,
-    finished: bool,
-}
-
-impl CancelToken {
-    pub fn cancel(&self) {
-        lock(&self.state).cancelled = true;
-        self.wake.notify_all();
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        lock(&self.state).cancelled
-    }
-
-    pub(crate) fn finish(&self) {
-        lock(&self.state).finished = true;
-        self.wake.notify_all();
-    }
-
-    /// Runs `work` while a second thread cancels it on the server once the token is
-    /// cancelled; the watch ends however `work` ends, a panic included.
-    pub(crate) fn run_watched<T>(
-        &self,
-        warehouse: &dyn Warehouse,
-        work: impl FnOnce() -> T,
-    ) -> T {
-        struct Finish<'a>(&'a CancelToken);
-        impl Drop for Finish<'_> {
-            fn drop(&mut self) {
-                self.0.finish();
-            }
-        }
-        // A run watches one statement after another with the same token.
-        lock(&self.state).finished = false;
-        std::thread::scope(|scope| {
-            let watcher = scope.spawn(|| self.watch(warehouse));
-            let outcome = {
-                let _finish = Finish(self);
-                work()
-            };
-            let _ = watcher.join();
-            outcome
-        })
-    }
-
-    /// Until the statement ends: once cancelled, cancels it on the server, again and
-    /// again.
-    fn watch(&self, warehouse: &dyn Warehouse) {
-        let mut state = lock(&self.state);
-        let mut sent = 0;
-        while !state.finished {
-            if state.cancelled {
-                drop(state);
-                let _ = warehouse.cancel_running(Channel::Interactive);
-                sent += 1;
-                state = lock(&self.state);
-                if state.finished {
-                    break;
-                }
-                state = wait(&self.wake, state, wait_before_resending(sent));
-                continue;
-            }
-            state = self
-                .wake
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-    }
 }
 
 /// Where models live under the fallback target: asked once per target, a failure
@@ -278,8 +145,29 @@ pub struct PreviewJob {
     pub node: NodeId,
     pub template: String,
     pub token: Arc<CancelToken>,
+    /// The lane it runs on, and what the client calls it.
+    pub seat: QuerySeat,
     /// How often the project was read whole: the shared build is read again after.
     pub full_reads: u64,
+}
+
+impl PreviewJob {
+    pub fn ask(&self) -> PreviewAsk<'_> {
+        PreviewAsk {
+            result_id: self.result_id,
+            params: &self.params,
+            analysis: &self.analysis,
+            node: &self.node,
+        }
+    }
+}
+
+/// What a preview's answer is built from before anything ran.
+pub struct PreviewAsk<'a> {
+    pub result_id: u32,
+    pub params: &'a PreviewParams,
+    pub analysis: &'a Analysis,
+    pub node: &'a NodeId,
 }
 
 pub enum LiveCommand {
@@ -313,8 +201,8 @@ pub struct ScratchJob {
     pub statement: ScratchStatement,
     pub run_on: RunOn,
     pub row_limit: u32,
-    pub timeout_seconds: u32,
     pub token: Arc<CancelToken>,
+    pub seat: QuerySeat,
 }
 
 /// The statements of a selection or a whole scratch file, to run one after another.
@@ -328,8 +216,8 @@ pub struct ScratchRunJob {
     pub plan: RunPlan,
     pub run_on: RunOn,
     pub row_limit: u32,
-    pub timeout_seconds: u32,
     pub token: Arc<CancelToken>,
+    pub seat: QuerySeat,
 }
 
 /// Where a scratch statement runs.
@@ -365,8 +253,8 @@ impl ScratchJob {
             max_bytes: QueryLimits::preview().max_bytes,
             size_limit: SizeLimit::Own,
             keeping: Keeping::Alone,
-            timeout_seconds: self.timeout_seconds,
             token: &self.token,
+            seat: &self.seat,
         }
     }
 }
@@ -383,8 +271,8 @@ pub(crate) struct StatementStep<'a> {
     pub max_bytes: usize,
     pub size_limit: SizeLimit,
     pub keeping: Keeping,
-    pub timeout_seconds: u32,
     pub token: &'a CancelToken,
+    pub seat: &'a QuerySeat,
 }
 
 impl StatementStep<'_> {
@@ -473,13 +361,13 @@ pub fn spawn_live_worker(
         .name("dbt-s2-live".to_string())
         .stack_size(s2_sql::WORK_STACK_BYTES)
         .spawn(move || {
-            let worker = LiveWorker {
+            let worker = Arc::new(LiveWorker {
                 connection,
                 kept,
                 shared_builds,
                 run_targets,
                 events,
-            };
+            });
             worker.run(&received)
         })?;
     Ok((commands, handle))
@@ -493,30 +381,134 @@ struct LiveWorker {
     events: Sender<WorkerEvent>,
 }
 
+/// A query to run on a thread of its own, on the lane its seat names.
+enum Query {
+    Preview(Box<PreviewJob>),
+    Scratch(Box<ScratchJob>),
+    ScratchRun(Box<ScratchRunJob>),
+}
+
+impl Query {
+    fn id(&self) -> &RequestId {
+        match self {
+            Query::Preview(job) => &job.id,
+            Query::Scratch(job) => &job.id,
+            Query::ScratchRun(job) => &job.id,
+        }
+    }
+
+    fn seat(&self) -> &QuerySeat {
+        match self {
+            Query::Preview(job) => &job.seat,
+            Query::Scratch(job) => &job.seat,
+            Query::ScratchRun(job) => &job.seat,
+        }
+    }
+
+    fn token(&self) -> &CancelToken {
+        match self {
+            Query::Preview(job) => &job.token,
+            Query::Scratch(job) => &job.token,
+            Query::ScratchRun(job) => &job.token,
+        }
+    }
+}
+
 impl LiveWorker {
-    fn run(&self, commands: &Receiver<LiveCommand>) {
+    /// Checks, explains and profiles are answered here, one after the other, so that a
+    /// check on save never waits behind a long query. Each query gets a thread.
+    fn run(self: &Arc<Self>, commands: &Receiver<LiveCommand>) {
+        let mut queries: Vec<JoinHandle<()>> = Vec::new();
         for command in commands {
-            let (id, check) = match &command {
-                LiveCommand::Preview(job) => (job.id.clone(), None),
-                LiveCommand::Check(job) => (job.id.clone(), Some(job.as_ref())),
-                LiveCommand::Scratch(job) => (job.id.clone(), None),
-                LiveCommand::ScratchRun(job) => (job.id.clone(), None),
-                LiveCommand::Plan(job) => (job.id.clone(), None),
-                LiveCommand::DescribeTarget(job) => (job.id.clone(), None),
-                LiveCommand::Shutdown => return,
+            queries.retain(|query| !query.is_finished());
+            let query = match command {
+                LiveCommand::Shutdown => break,
+                LiveCommand::Preview(job) => Query::Preview(job),
+                LiveCommand::Scratch(job) => Query::Scratch(job),
+                LiveCommand::ScratchRun(job) => Query::ScratchRun(job),
+                other => {
+                    self.answer_in_line(other);
+                    continue;
+                }
             };
-            let answered = catch_unwind(AssertUnwindSafe(|| match &command {
-                LiveCommand::Preview(job) => self.answer_preview(job),
-                LiveCommand::Check(job) => self.answer_check(job),
-                LiveCommand::Scratch(job) => self.answer_scratch(job),
-                LiveCommand::ScratchRun(job) => self.answer_scratch_run(job),
-                LiveCommand::Plan(job) => self.answer_plan(job),
-                LiveCommand::DescribeTarget(job) => self.answer_describe_target(job),
-                LiveCommand::Shutdown => {}
-            }));
-            if let Err(panic) = answered {
-                self.answer_crash(id, check, &describe_panic(panic.as_ref()));
+            queries.extend(self.start_query(query));
+        }
+        for query in queries {
+            let _ = query.join();
+        }
+    }
+
+    fn answer_in_line(&self, command: LiveCommand) {
+        let (id, check) = match &command {
+            LiveCommand::Check(job) => (job.id.clone(), Some(job.as_ref())),
+            LiveCommand::Plan(job) => (job.id.clone(), None),
+            LiveCommand::DescribeTarget(job) => (job.id.clone(), None),
+            _ => return,
+        };
+        let answered = catch_unwind(AssertUnwindSafe(|| match &command {
+            LiveCommand::Check(job) => self.answer_check(job),
+            LiveCommand::Plan(job) => self.answer_plan(job),
+            LiveCommand::DescribeTarget(job) => self.answer_describe_target(job),
+            _ => {}
+        }));
+        if let Err(panic) = answered {
+            self.answer_crash(id, check, &describe_panic(panic.as_ref()));
+        }
+    }
+
+    /// The query runs on a thread named for its lane, with the live worker's stack. When
+    /// no thread starts, the request is answered as failed.
+    fn start_query(self: &Arc<Self>, query: Query) -> Option<JoinHandle<()>> {
+        let id = query.id().clone();
+        let name = format!("dbt-s2-query-{}", query.seat().lane.index() + 1);
+        let worker = self.clone();
+        let started = std::thread::Builder::new()
+            .name(name)
+            .stack_size(s2_sql::WORK_STACK_BYTES)
+            .spawn(move || worker.run_query(&query));
+        match started {
+            Ok(thread) => Some(thread),
+            Err(error) => {
+                self.answer_crash(
+                    id,
+                    None,
+                    &format!("no thread for the query: {error}"),
+                );
+                None
             }
+        }
+    }
+
+    /// The answer is sent last: the lane is free when the main thread reads it, and
+    /// what the query held (its rows' standing, the lane's session) is settled by then.
+    fn run_query(&self, query: &Query) {
+        let answered = catch_unwind(AssertUnwindSafe(|| match query {
+            Query::Preview(job) => self.answer_preview(job),
+            Query::Scratch(job) => self.answer_scratch(job),
+            Query::ScratchRun(job) => self.answer_scratch_run(job),
+        }));
+        self.end_query(query);
+        match answered {
+            Ok(response) => {
+                let _ = self.events.send(WorkerEvent::Answer(response));
+            }
+            Err(panic) => {
+                let reason = describe_panic(panic.as_ref());
+                self.answer_crash(query.id().clone(), None, &reason);
+            }
+        }
+    }
+
+    /// Its rows may go when others need the room, or go now when the client closed the
+    /// query; the lane's session closes unless the lane is the first.
+    fn end_query(&self, query: &Query) {
+        let seat = query.seat();
+        match query.token().is_closed() {
+            true => lock(&self.kept).forget_query(&seat.token),
+            false => lock(&self.kept).finish_query(&seat.token),
+        }
+        if seat.closes_its_session() {
+            self.run_targets.close_lane(seat.lane);
         }
     }
 
@@ -558,7 +550,7 @@ impl LiveWorker {
         let _ = self.events.send(WorkerEvent::Answer(response));
     }
 
-    fn answer_scratch(&self, job: &ScratchJob) {
+    fn answer_scratch(&self, job: &ScratchJob) -> Response {
         let live = lock(&self.connection).clone();
         let answer = match (live, &job.run_on) {
             (None, _) => Err(LiveError::Offline),
@@ -579,11 +571,10 @@ impl LiveWorker {
                 }
             }
         };
-        let response = prepare_response(job.id.clone(), answer);
-        let _ = self.events.send(WorkerEvent::Answer(response));
+        prepare_response(job.id.clone(), answer)
     }
 
-    fn answer_scratch_run(&self, job: &ScratchRunJob) {
+    fn answer_scratch_run(&self, job: &ScratchRunJob) -> Response {
         let context = RunContext {
             connection: &self.connection,
             kept: &self.kept,
@@ -591,8 +582,7 @@ impl LiveWorker {
             events: &self.events,
         };
         let answer = run_statements(job, &context);
-        let response = prepare_response(job.id.clone(), answer);
-        let _ = self.events.send(WorkerEvent::Answer(response));
+        prepare_response(job.id.clone(), answer)
     }
 
     fn answer_describe_target(&self, job: &DescribeTargetJob) {
@@ -657,8 +647,8 @@ impl LiveWorker {
         }
     }
 
-    fn answer_preview(&self, job: &PreviewJob) {
-        let (connection, kept, events) = (&self.connection, &self.kept, &self.events);
+    fn answer_preview(&self, job: &PreviewJob) -> Response {
+        let (connection, kept) = (&self.connection, &self.kept);
         let live = lock(connection).clone();
         let response = match live {
             Some(live) => {
@@ -672,8 +662,7 @@ impl LiveWorker {
             }
             None => Err(LiveError::Offline),
         };
-        let response = prepare_response(job.id.clone(), response);
-        let _ = events.send(WorkerEvent::Answer(response));
+        prepare_response(job.id.clone(), response)
     }
 }
 
@@ -709,8 +698,8 @@ pub(crate) fn run_scratch(
         max_bytes: step.max_bytes,
         size_limit: step.size_limit,
         keeping: step.keeping,
-        timeout_seconds: u64::from(step.timeout_seconds),
         token: step.token,
+        seat: step.seat,
         result_id: step.result_id,
         filled: &step.statement.filled,
     };
@@ -734,21 +723,12 @@ pub(crate) fn prepare_upstream(
 pub const PREVIEW_OFFLINE: &str =
     "dbt S2 is offline. Go live first: the warehouse is only read while live.";
 
-fn run_preview(
+/// The statement of the model or CTE, found with the tables the warehouse has.
+fn resolve_preview(
     job: &PreviewJob,
     live: &LiveConnection,
-    kept: &KeptSlot,
     upstream: UpstreamPolicy,
-) -> Result<PreviewResult, LiveError> {
-    let started = Instant::now();
-    let project_node = job
-        .analysis
-        .find_project_node(&job.node)
-        .ok_or(LiveError::NotAModel)?;
-    let mut result = prepare_result(job, &project_node.name, live.details.target());
-    if job.token.is_cancelled() {
-        return Ok(cancelled(result, &job.params, Duration::ZERO));
-    }
+) -> Result<ResolvedStatement, CannotResolve> {
     let request = StatementRequest {
         project: &job.analysis.project.snapshot,
         model: job.node.clone(),
@@ -762,16 +742,34 @@ fn run_preview(
     let tables = WarehouseTables {
         warehouse: live.warehouse.as_ref(),
     };
-    let resolved =
-        match resolve_statement(&request, &job.analysis.project.lineage, &tables) {
-            Ok(resolved) => resolved,
-            Err(_) if job.token.is_cancelled() => {
-                return Ok(cancelled(result, &job.params, started.elapsed()));
-            }
-            Err(refused) => {
-                return describe_refusal(result, &job.params, &live.details, refused);
-            }
-        };
+    resolve_statement(&request, &job.analysis.project.lineage, &tables)
+}
+
+fn run_preview(
+    job: &PreviewJob,
+    live: &LiveConnection,
+    kept: &KeptSlot,
+    upstream: UpstreamPolicy,
+) -> Result<PreviewResult, LiveError> {
+    let started = Instant::now();
+    let project_node = job
+        .analysis
+        .find_project_node(&job.node)
+        .ok_or(LiveError::NotAModel)?;
+    let mut result =
+        prepare_result(&job.ask(), &project_node.name, live.details.target());
+    if job.token.is_cancelled() {
+        return Ok(cancelled(result, &job.params, Duration::ZERO));
+    }
+    let resolved = match resolve_preview(job, live, upstream) {
+        Ok(resolved) => resolved,
+        Err(_) if job.token.is_cancelled() => {
+            return Ok(cancelled(result, &job.params, started.elapsed()));
+        }
+        Err(refused) => {
+            return describe_refusal(result, &job.params, &live.details, refused);
+        }
+    };
     fill_resolved(&mut result, &resolved);
     if job.token.is_cancelled() {
         return Ok(cancelled(result, &job.params, started.elapsed()));
@@ -785,8 +783,8 @@ fn run_preview(
         max_bytes: QueryLimits::preview().max_bytes,
         size_limit: SizeLimit::Own,
         keeping: Keeping::Alone,
-        timeout_seconds: timeout_seconds(&job.params),
         token: &job.token,
+        seat: &job.seat,
         result_id: job.result_id,
         filled: &[],
     };
@@ -802,112 +800,159 @@ pub(crate) struct Sending<'a> {
     pub max_bytes: usize,
     pub size_limit: SizeLimit,
     pub keeping: Keeping,
-    pub timeout_seconds: u64,
+    /// Cancels the statement, and owns its time limit.
     pub token: &'a CancelToken,
+    /// The lane it is sent on, and the query its rows are kept for.
+    pub seat: &'a QuerySeat,
     pub result_id: u32,
     /// The `ref` and `source` of a scratch statement, as filled in.
     pub filled: &'a [(String, FilledCall)],
 }
 
-/// Sends it on the interactive channel, cancelled on the server when the token is,
-/// and fills in the result: its rows, or how it ended.
+/// Sends it on the query's lane, cancelled on the server when the token is or its time
+/// limit is reached, and fills in the result: its rows, or how it ended. The statement is
+/// sent with no time limit of the warehouse's own: the token's is the only clock.
 pub(crate) fn send_statement(
     sending: &Sending,
     live: &LiveConnection,
     kept: &KeptSlot,
     mut result: PreviewResult,
 ) -> PreviewResult {
-    let Sending {
-        statement,
-        facts,
-        row_limit,
-        max_bytes,
-        size_limit,
-        keeping,
-        timeout_seconds,
-        token,
-        result_id,
-        filled,
-    } = sending;
-    let row_limit = *row_limit;
+    let (statement, channel) = (sending.statement, sending.seat.channel());
+    let warehouse = live.warehouse.as_ref();
     result.sql = Some(statement.as_str().to_string());
     let limits = QueryLimits::preview()
-        .max_rows(row_limit + 1)
-        .max_bytes(*max_bytes)
-        .timeout(Duration::from_secs(*timeout_seconds));
+        .max_rows(sending.row_limit + 1)
+        .max_bytes(sending.max_bytes)
+        .no_time_limit();
     let sent = Instant::now();
-    let outcome = token.run_watched(live.warehouse.as_ref(), || {
-        live.warehouse
-            .query(statement, Channel::Interactive, &limits)
+    let outcome = sending.token.run_watched_on(warehouse, channel, || {
+        warehouse.query(statement, channel, &limits)
     });
     match outcome {
-        Ok(rows) => {
-            let end = PreviewEnd::of_rows(&rows, row_limit, limits.max_bytes);
-            result.outcome = PreviewOutcome::Rows;
-            result.header = render_result_header(facts, &end);
-            result.page = Some(convert_page(shape_result_page(&rows, row_limit)));
-            result.more_rows = matches!(
-                end,
-                PreviewEnd::Rows {
-                    more: s2_live::MoreRows::Exist,
-                    ..
-                } | PreviewEnd::SizeLimit { .. }
-            );
-            if let PreviewEnd::SizeLimit { max_bytes, .. } = end {
-                result.problem = Some(describe_size_limit(max_bytes, *size_limit));
-            }
-            let kept_rows = KeptResult {
-                result_id: *result_id,
-                result: rows,
-            };
-            match keeping {
-                Keeping::Alone => lock(kept).keep_alone(kept_rows),
-                Keeping::WithRun => lock(kept).keep_with_run(kept_rows),
-            }
-            result
+        Ok(rows) => keep_rows(sending, kept, rows, result),
+        Err(_) if sending.token.timed_out().is_some() => {
+            describe_stopped_at_limit(sending, result)
         }
-        Err(_) if token.is_cancelled() => {
-            let plain = HeaderFacts {
-                variant: None,
-                substitutions: None,
-                ..facts.clone()
-            };
-            result.outcome = PreviewOutcome::Cancelled;
-            result.header = render_result_header(
-                &plain,
-                &PreviewEnd::Cancelled {
-                    after: sent.elapsed(),
-                },
-            );
-            result.page = None;
-            result.more_rows = false;
-            result
+        Err(_) if sending.token.is_cancelled() => {
+            describe_cancelled(sending, sent.elapsed(), result)
         }
         Err(error) => {
-            let end = PreviewEnd::of_error(&error, sent.elapsed(), *timeout_seconds);
-            result.header = render_result_header(facts, &end);
-            result.outcome = match end {
-                PreviewEnd::Cancelled { .. } => PreviewOutcome::Cancelled,
-                PreviewEnd::TimeLimit { .. } => PreviewOutcome::TimedOut,
-                PreviewEnd::Rejected { .. } => PreviewOutcome::Rejected,
-                _ => PreviewOutcome::ConnectionLost,
+            let failed = Failed {
+                error: &error,
+                after: sent.elapsed(),
+                details: &live.details,
             };
-            result.problem = match end {
-                PreviewEnd::Cancelled { .. } => None,
-                PreviewEnd::TimeLimit { timeout_seconds } => {
-                    Some(describe_time_limit(timeout_seconds))
-                }
-                PreviewEnd::Rejected { .. } => Some(name_filled_table(
-                    describe_error(&error),
-                    &error,
-                    filled,
-                    facts,
-                )),
-                _ => Some(describe_lost_connection(&live.details)),
-            };
-            result
+            describe_failure(sending, &failed, result)
         }
     }
+}
+
+/// The statement ran: its page, and its rows kept for the cell detail.
+fn keep_rows(
+    sending: &Sending,
+    kept: &KeptSlot,
+    rows: QueryResult,
+    mut result: PreviewResult,
+) -> PreviewResult {
+    let row_limit = sending.row_limit;
+    let end = PreviewEnd::of_rows(&rows, row_limit, sending.max_bytes);
+    result.outcome = PreviewOutcome::Rows;
+    result.header = render_result_header(&sending.facts, &end);
+    result.page = Some(convert_page(shape_result_page(&rows, row_limit)));
+    result.more_rows = matches!(
+        end,
+        PreviewEnd::Rows {
+            more: s2_live::MoreRows::Exist,
+            ..
+        } | PreviewEnd::SizeLimit { .. }
+    );
+    if let PreviewEnd::SizeLimit { max_bytes, .. } = end {
+        result.problem = Some(describe_size_limit(max_bytes, sending.size_limit));
+    }
+    let kept_rows = KeptResult {
+        query: sending.seat.token.clone(),
+        result_id: sending.result_id,
+        result: rows,
+    };
+    match sending.keeping {
+        Keeping::Alone => lock(kept).keep_alone(kept_rows),
+        Keeping::WithRun => lock(kept).keep_with_run(kept_rows),
+    }
+    result
+}
+
+/// The header of a statement that did not return rows: no variant, no substitutions.
+fn plain_header(facts: &HeaderFacts, end: &PreviewEnd) -> String {
+    let plain = HeaderFacts {
+        variant: None,
+        substitutions: None,
+        ..facts.clone()
+    };
+    render_result_header(&plain, end)
+}
+
+fn describe_cancelled(
+    sending: &Sending,
+    after: Duration,
+    mut result: PreviewResult,
+) -> PreviewResult {
+    result.outcome = PreviewOutcome::Cancelled;
+    result.header = plain_header(&sending.facts, &PreviewEnd::Cancelled { after });
+    result.page = None;
+    result.more_rows = false;
+    result
+}
+
+/// The token's limit stopped it: the header and the problem name the limit, and where
+/// to lift it.
+fn describe_stopped_at_limit(
+    sending: &Sending,
+    mut result: PreviewResult,
+) -> PreviewResult {
+    let timeout_seconds = sending.token.timed_out().map_or(0, |limit| limit.as_secs());
+    let end = PreviewEnd::TimeLimit { timeout_seconds };
+    result.outcome = PreviewOutcome::TimedOut;
+    result.header = render_result_header(&sending.facts, &end);
+    result.problem = Some(describe_time_limit(timeout_seconds));
+    result
+}
+
+/// A statement the warehouse stopped, and when.
+struct Failed<'a> {
+    error: &'a WarehouseError,
+    after: Duration,
+    details: &'a ConnectionDetails,
+}
+
+fn describe_failure(
+    sending: &Sending,
+    failed: &Failed,
+    mut result: PreviewResult,
+) -> PreviewResult {
+    let (error, after, facts) = (failed.error, failed.after, &sending.facts);
+    // The warehouse's own clock runs only to open a session: the statement has none.
+    let end = match error {
+        WarehouseError::TimedOut { .. } => PreviewEnd::ConnectionLost { after },
+        _ => PreviewEnd::of_error(error, after, 0),
+    };
+    result.header = render_result_header(facts, &end);
+    result.outcome = match end {
+        PreviewEnd::Cancelled { .. } => PreviewOutcome::Cancelled,
+        PreviewEnd::Rejected { .. } => PreviewOutcome::Rejected,
+        _ => PreviewOutcome::ConnectionLost,
+    };
+    result.problem = match end {
+        PreviewEnd::Cancelled { .. } => None,
+        PreviewEnd::Rejected { .. } => Some(name_filled_table(
+            describe_error(error),
+            error,
+            sending.filled,
+            facts,
+        )),
+        _ => Some(describe_lost_connection(failed.details)),
+    };
+    result
 }
 
 fn describe_size_limit(max_bytes: usize, size_limit: SizeLimit) -> PreviewProblem {
@@ -926,7 +971,8 @@ fn describe_size_limit(max_bytes: usize, size_limit: SizeLimit) -> PreviewProble
 fn describe_time_limit(timeout_seconds: u64) -> PreviewProblem {
     problem(format!(
         "Stopped after {timeout_seconds} s, the time limit in dbtS2.live.timeoutSeconds. \
-         The statement was cancelled on the server."
+         The statement was cancelled on the server. Switch Keep alive on in the Results \
+         panel to run it without the limit."
     ))
 }
 
@@ -935,10 +981,6 @@ fn describe_lost_connection(details: &ConnectionDetails) -> PreviewProblem {
         "The connection to {} was lost while the statement ran.",
         details.address()
     ))
-}
-
-fn timeout_seconds(params: &PreviewParams) -> u64 {
-    u64::from(params.timeout_seconds.clamp(1, 600))
 }
 
 fn choose_variant(name: Option<RenderVariantName>) -> VariantChoice {
@@ -971,10 +1013,10 @@ pub(crate) fn prepare_scope(scope: &PreviewScope, template: &str) -> StatementSc
 }
 
 /// Before anything ran: the request's own facts.
-fn prepare_result(job: &PreviewJob, model: &str, target: &str) -> PreviewResult {
-    let variants: Vec<RenderVariantName> = job
+fn prepare_result(ask: &PreviewAsk, model: &str, target: &str) -> PreviewResult {
+    let variants: Vec<RenderVariantName> = ask
         .analysis
-        .find_project_node(&job.node)
+        .find_project_node(ask.node)
         .map(|node| {
             node.renders
                 .iter()
@@ -982,21 +1024,21 @@ fn prepare_result(job: &PreviewJob, model: &str, target: &str) -> PreviewResult 
                 .collect()
         })
         .unwrap_or_default();
-    let cte = match &job.params.scope {
+    let cte = match &ask.params.scope {
         PreviewScope::Cte { name } => Some(name.clone()),
         _ => None,
     };
     PreviewResult {
-        result_id: job.result_id,
+        result_id: ask.result_id,
         outcome: PreviewOutcome::NotSent,
         header: String::new(),
         model: model.to_string(),
-        node: cte.is_none().then(|| job.node.0.clone()),
+        node: cte.is_none().then(|| ask.node.0.clone()),
         cte,
         target: target.to_string(),
-        variant: job.params.variant.unwrap_or(RenderVariantName::Normal),
+        variant: ask.params.variant.unwrap_or(RenderVariantName::Normal),
         variants,
-        row_limit: job.params.row_limit,
+        row_limit: ask.params.row_limit,
         page: None,
         more_rows: false,
         problem: None,
@@ -1065,15 +1107,15 @@ pub fn cancelled(
 }
 
 /// The answer to a preview cancelled before it reached the live worker.
-pub fn prepare_cancelled_before_start(job: &PreviewJob, target: &str) -> PreviewResult {
-    let model = job
+pub fn prepare_cancelled_before_start(ask: &PreviewAsk, target: &str) -> PreviewResult {
+    let model = ask
         .analysis
-        .find_project_node(&job.node)
+        .find_project_node(ask.node)
         .map(|node| node.name.clone())
         .unwrap_or_default();
     cancelled(
-        prepare_result(job, &model, target),
-        &job.params,
+        prepare_result(ask, &model, target),
+        ask.params,
         Duration::ZERO,
     )
 }
@@ -1249,16 +1291,6 @@ pub fn convert_page(page: s2_live::ResultPage) -> ResultPage {
     }
 }
 
-fn wait<'a, T>(
-    wake: &Condvar,
-    guard: MutexGuard<'a, T>,
-    timeout: Duration,
-) -> MutexGuard<'a, T> {
-    wake.wait_timeout(guard, timeout)
-        .map(|(guard, _)| guard)
-        .unwrap_or_else(|poisoned| poisoned.into_inner().0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1322,76 +1354,6 @@ mod tests {
             describe_scratch_file("file:///work/my%20query.sql"),
             "my query.sql"
         );
-    }
-
-    /// Counts the cancels it is asked to send.
-    #[derive(Default)]
-    struct CancelCounter {
-        cancels: std::sync::atomic::AtomicUsize,
-    }
-
-    impl Warehouse for CancelCounter {
-        fn query(
-            &self,
-            _statement: &ReadOnlySql,
-            _channel: Channel,
-            _limits: &QueryLimits,
-        ) -> Result<QueryResult, WarehouseError> {
-            Err(WarehouseError::Cancelled)
-        }
-
-        fn describe(
-            &self,
-            _statement: &ReadOnlySql,
-            _channel: Channel,
-        ) -> Result<s2_warehouse::ResultShape, WarehouseError> {
-            Err(WarehouseError::Cancelled)
-        }
-
-        fn cancel_running(
-            &self,
-            _channel: Channel,
-        ) -> Result<s2_warehouse::CancelOutcome, WarehouseError> {
-            self.cancels
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(s2_warehouse::CancelOutcome::Cancelled)
-        }
-
-        fn close(&self) -> Result<(), WarehouseError> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn a_token_watches_every_statement_of_a_run() {
-        let warehouse = CancelCounter::default();
-        let token = CancelToken::default();
-        token.run_watched(&warehouse, || ());
-        let cancelled_by = std::thread::scope(|scope| {
-            let cancel = scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(100));
-                token.cancel();
-            });
-            token.run_watched(&warehouse, || {
-                let started = Instant::now();
-                while warehouse.cancels.load(std::sync::atomic::Ordering::SeqCst) == 0
-                    && started.elapsed() < Duration::from_secs(5)
-                {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            });
-            cancel.join().unwrap();
-            warehouse.cancels.load(std::sync::atomic::Ordering::SeqCst)
-        });
-        assert!(cancelled_by >= 1, "the second statement was not watched");
-    }
-
-    #[test]
-    fn cancels_are_sent_again_ever_more_slowly() {
-        let waits: Vec<u128> = (1..=6)
-            .map(|sent| wait_before_resending(sent).as_millis())
-            .collect();
-        assert_eq!(waits, [50, 100, 200, 400, 1_000, 1_000]);
     }
 
     #[test]

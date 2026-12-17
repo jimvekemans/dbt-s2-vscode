@@ -32,4 +32,14 @@ fallbackTarget?: string,
  * Upstream models computed on the fly at most; 0
  * stops at the first missing one. Absent: 20.
  */
-inlineLimit?: number, };
+inlineLimit?: number, 
+/**
+ * Names this query in `dbtS2/keepQueryAlive` and `dbtS2/closeQuery`, and the rows
+ * kept for it. Absent: the server names it, and nothing can switch its limit.
+ */
+queryToken?: string, 
+/**
+ * The query starts with no time limit; `timeoutSeconds` is the limit it gets when
+ * that is switched off.
+ */
+keepAlive: boolean, };

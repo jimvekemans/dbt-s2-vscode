@@ -8,9 +8,9 @@ use arrow::compute::cast;
 use arrow::datatypes::DataType;
 
 use s2_warehouse::{
-    CancelOutcome, Channel, ConnectionDetails, ConversionLevel, QueryLimits,
-    QueryResult, SessionSetup, SettingValue, StoppedBy, Warehouse, WarehouseError,
-    check_port_contract, prepare_read_only_statement,
+    CancelOutcome, Channel, ConnectionDetails, ConversionLevel, Lane, QueryLimits,
+    QueryResult, SessionSetup, SettingValue, StoppedBy, TimeLimit, Warehouse,
+    WarehouseError, check_port_contract, prepare_read_only_statement,
 };
 
 use crate::driver::remember_first_load;
@@ -769,6 +769,141 @@ fn idle_sessions_close_and_reopen_on_the_next_statement() {
     assert!(!text.contains(&live_env("SINGLESTORE_PASS")));
 }
 
+/// Lane `number` (from 0) as a channel.
+fn lane(number: usize) -> Channel {
+    Channel::Query(Lane::new(number).expect("a lane that exists"))
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn lanes_run_side_by_side_each_on_a_session_of_its_own() {
+    let warehouse = connect_live();
+    let first = connection_id(&warehouse, lane(0));
+    let second = connection_id(&warehouse, lane(1));
+    assert_ne!(first, second, "one session per lane");
+    let slow = prepare_read_only_statement("select sleep(30)").unwrap();
+    thread::scope(|scope| {
+        let running =
+            scope.spawn(|| warehouse.query(&slow, lane(0), &QueryLimits::preview()));
+        thread::sleep(Duration::from_millis(500));
+        let asked = Instant::now();
+        assert_eq!(connection_id(&warehouse, lane(1)), second, "same session");
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "lane 2 waited {:?} for lane 1",
+            asked.elapsed()
+        );
+        let outcome = warehouse.cancel_running(lane(1)).unwrap();
+        assert_eq!(outcome, CancelOutcome::NothingRunning, "a cancel of lane 2");
+        assert!(!running.is_finished(), "lane 1 goes on");
+        assert_eq!(
+            warehouse.cancel_running(lane(0)).unwrap(),
+            CancelOutcome::Cancelled
+        );
+        let result = running.join().unwrap();
+        assert!(
+            matches!(result, Err(WarehouseError::Cancelled)),
+            "{result:?}"
+        );
+    });
+    assert_eq!(connection_id(&warehouse, lane(0)), first, "same session");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_closed_lane_leaves_no_session_on_the_server_and_opens_again() {
+    let observer = connect_live();
+    let warehouse = connect_live();
+    let before = connection_id(&warehouse, lane(2));
+    let ids = [before.clone()];
+    assert_eq!(
+        count_on_server(&observer, &ids),
+        1,
+        "the lane's session is open"
+    );
+    warehouse.close_session(lane(2)).unwrap();
+    assert_eq!(count_left_on_server(&observer, &ids), 0, "session {before}");
+    let after = connection_id(&warehouse, lane(2));
+    assert_ne!(after, before, "the next statement opened a new session");
+    warehouse.close_session(lane(2)).unwrap();
+    let left = count_left_on_server(&observer, std::slice::from_ref(&after));
+    assert_eq!(left, 0, "{after}");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_session_with_a_statement_running_is_not_closed() {
+    let warehouse = connect_live();
+    let id = connection_id(&warehouse, lane(3));
+    let slow = prepare_read_only_statement("select sleep(30)").unwrap();
+    thread::scope(|scope| {
+        let running =
+            scope.spawn(|| warehouse.query(&slow, lane(3), &QueryLimits::preview()));
+        thread::sleep(Duration::from_millis(500));
+        warehouse.close_session(lane(3)).unwrap();
+        assert!(!running.is_finished(), "the statement runs on");
+        assert_eq!(
+            warehouse.cancel_running(lane(3)).unwrap(),
+            CancelOutcome::Cancelled
+        );
+        let result = running.join().unwrap();
+        assert!(
+            matches!(result, Err(WarehouseError::Cancelled)),
+            "{result:?}"
+        );
+    });
+    assert_eq!(connection_id(&warehouse, lane(3)), id, "same session");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_statement_with_no_time_limit_runs_past_the_old_limit_and_a_cancel_ends_it() {
+    let warehouse = connect_live();
+    let id = connection_id(&warehouse, lane(0));
+    let slow = prepare_read_only_statement("select sleep(30)").unwrap();
+    let limits = QueryLimits::preview().no_time_limit();
+    thread::scope(|scope| {
+        let running = scope.spawn(|| warehouse.query(&slow, lane(0), &limits));
+        thread::sleep(Duration::from_millis(2_500));
+        assert!(!running.is_finished(), "the clock stopped it");
+        let cancelled_at = Instant::now();
+        assert_eq!(
+            warehouse.cancel_running(lane(0)).unwrap(),
+            CancelOutcome::Cancelled
+        );
+        let result = running.join().unwrap();
+        assert!(
+            matches!(result, Err(WarehouseError::Cancelled)),
+            "{result:?}"
+        );
+        let idle_after = wait_until_idle_on_server(&warehouse, &id);
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(2),
+            "{idle_after:?}"
+        );
+    });
+}
+
+#[test]
+fn a_watchdog_with_no_time_limit_stops_nothing_by_itself() {
+    use crate::warehouse::{RunControl, SharedConnection, StopRequest, run_watched};
+    use std::sync::{Arc, Mutex};
+
+    let ends_by = |limit: TimeLimit| {
+        let connection: SharedConnection =
+            Arc::new(Mutex::new(Box::new(EmptyConnection)));
+        let control = Arc::new(RunControl::new(connection));
+        let running = Mutex::new(None);
+        run_watched(&running, &control, limit, || {
+            thread::sleep(Duration::from_millis(300))
+        });
+        control.stop_requested()
+    };
+    assert_eq!(ends_by(TimeLimit::Unlimited), None);
+    let limit = TimeLimit::Within(Duration::from_millis(50));
+    assert!(matches!(ends_by(limit), Some(StopRequest::Timeout(_))));
+}
+
 /// The ids of both sessions of `warehouse`, after a read on each channel.
 fn open_both_sessions(warehouse: &AdbcWarehouse) -> Vec<String> {
     [Channel::Interactive, Channel::Metadata]
@@ -981,9 +1116,12 @@ fn a_panic_in_a_statement_ends_its_watchdog_and_frees_the_session() {
     let (slot, run) = (running.clone(), control.clone());
     thread::spawn(move || {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            run_watched(&slot, &run, Duration::from_millis(100), || {
-                panic!("the statement failed on purpose")
-            })
+            run_watched(
+                &slot,
+                &run,
+                TimeLimit::Within(Duration::from_millis(100)),
+                || panic!("the statement failed on purpose"),
+            )
         }));
         let _ = ended.send(outcome.is_err());
     });

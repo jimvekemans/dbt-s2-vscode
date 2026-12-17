@@ -175,6 +175,14 @@ export class ProjectServer implements vscode.Disposable {
     return params === undefined ? this.client.sendRequest<R>(method) : this.client.sendRequest<R>(method, params);
   }
 
+  /** A notification to the server, which answers none: not sent while the server does not run, and a failure is only logged. */
+  notify(method: string, params?: unknown): void {
+    if (!this.client || !this.running) return;
+    this.client.sendNotification(method, params).catch((error: unknown) => {
+      this.output.appendLine(`[dbt S2] ${this.name}: ${method} was not sent: ${(error as Error).message ?? String(error)}`);
+    });
+  }
+
   /** What each scope of the settings names of the rules and values, sent without a restart when one changes. */
   rulesOptions(): RulesOptions {
     const config = vscode.workspace.getConfiguration(undefined, this.folder.uri);

@@ -15,6 +15,7 @@ import {
   panelHeader,
   prettyJson,
   previewHint,
+  RERUN_FILE_CHANGED,
   rowsWord,
   runningText,
   showPage,
@@ -25,9 +26,12 @@ import {
   type CellRange,
   type ResultsView,
 } from "../../results";
+import { limitNote, NO_QUERIES, RUN_WITHOUT_LIMIT, type QueriesView } from "../../queries";
 import { summaryLine, type RunView } from "../../scratchRun";
 import { vscode, onHostMessage } from "./api";
 import { Grid, rangeOf, type CellPos } from "./Grid";
+import { KeepAliveSwitch } from "./KeepAliveSwitch";
+import { QueryTabs } from "./QueryTabs";
 import { RerunButton } from "./RerunButton";
 import { RowLimitSelect } from "./RowLimitSelect";
 import { Strip } from "./Strip";
@@ -43,6 +47,14 @@ interface BinaryFormats {
 
 const BinaryFormatsContext = createContext<BinaryFormats>({ formatOf: () => "hex", switchFormat: () => undefined });
 
+/** What the open query's views need of the rest of the panel: its time limit, and whether it can be run again. */
+interface QueryControls {
+  queries: QueriesView;
+  fileChanged: boolean;
+}
+
+const QueryControlsContext = createContext<QueryControls>({ queries: NO_QUERIES, fileChanged: false });
+
 /** The whole text of a value as `format` shows it: a binary one read as UTF-8 when its column is text. */
 function shownText(text: string, column: ResultColumn, format: BinaryFormat): string {
   return column.kind === "binary" && format === "text" ? (binaryAsText(text, true) ?? text) : text;
@@ -56,6 +68,7 @@ export function ResultsApp() {
   const [run, setRun] = useState(0);
   const [cancelledRun, setCancelledRun] = useState<number | undefined>(undefined);
   const [binaryDefault, setBinaryDefault] = useState<BinaryFormat>("hex");
+  const [queries, setQueries] = useState<QueriesView>(NO_QUERIES);
   /** By column name, for as long as the panel lives: a rerun keeps what was switched. */
   const [switched, setSwitched] = useState<ReadonlyMap<string, BinaryFormat>>(() => new Map());
   useEffect(
@@ -67,6 +80,9 @@ export function ResultsApp() {
           setFileChanged(message.fileChanged);
           setRun(message.run);
           setBinaryDefault(message.binaryFormat);
+          setQueries(message.queries);
+        } else if (message.type === "queries") {
+          setQueries(message.queries);
         } else {
           setTexts((old) => new Map(old).set(textKey(message.resultId, message.row, message.column), { text: message.text, error: message.error }));
         }
@@ -87,14 +103,26 @@ export function ResultsApp() {
     return { formatOf, switchFormat };
   }, [switched, binaryDefault]);
 
+  const controls = useMemo<QueryControls>(() => ({ queries, fileChanged }), [queries, fileChanged]);
+
   if (!view) return <div className="results" />;
   const cancelling = isCancelling(cancelledRun, { view, run });
+  const several = queries.tabs.length > 1;
   return (
     <BinaryFormatsContext.Provider value={binaryFormats}>
-      <div className="results">
-        <Toolbar view={view} rowLimit={rowLimit} fileChanged={fileChanged} cancelling={cancelling} onCancel={cancel} />
-        <Body view={view} texts={texts} cancelling={cancelling} onCancel={cancel} />
-      </div>
+      <QueryControlsContext.Provider value={controls}>
+        <div className="results">
+          <QueryTabs
+            queries={queries}
+            onSelect={(id) => vscode.postMessage({ type: "selectQuery", id })}
+            onClose={(id) => vscode.postMessage({ type: "closeQuery", id })}
+          />
+          <div className="query-panel" id="query-panel" role={several ? "tabpanel" : undefined} aria-labelledby={several && queries.selected ? `query-${queries.selected}` : undefined}>
+            <Toolbar view={view} rowLimit={rowLimit} fileChanged={fileChanged} cancelling={cancelling} onCancel={cancel} />
+            <Body view={view} texts={texts} cancelling={cancelling} onCancel={cancel} />
+          </div>
+        </div>
+      </QueryControlsContext.Provider>
     </BinaryFormatsContext.Provider>
   );
 }
@@ -108,7 +136,10 @@ function CancelButton({ cancelling, onCancel }: { cancelling: boolean; onCancel(
 }
 
 function Toolbar({ view, rowLimit, fileChanged, cancelling, onCancel }: { view: ResultsView; rowLimit: number; fileChanged: boolean; cancelling: boolean; onCancel(): void }) {
+  const { queries } = useContext(QueryControlsContext);
   const result = view.kind === "result" ? view.result : view.kind === "run" ? view.run.shown : null;
+  /** The views of a query that was asked of the server, or was to be: idle and offline have none. */
+  const isQuery = view.kind === "running" || view.kind === "result" || view.kind === "run" || view.kind === "error";
   const header = view.kind === "run" ? summaryLine(view.run) : panelHeader(view);
   return (
     <div className="toolbar" role="toolbar" aria-label="Results">
@@ -123,6 +154,7 @@ function Toolbar({ view, rowLimit, fileChanged, cancelling, onCancel }: { view: 
             <RerunButton fileChanged={fileChanged} onRerun={() => vscode.postMessage({ type: "rerun" })} />
           )
         )}
+        {isQuery && <KeepAliveSwitch on={queries.keepAlive} timeoutSeconds={queries.timeoutSeconds} onToggle={(on) => vscode.postMessage({ type: "keepAlive", on })} />}
         <RowLimitSelect rowLimit={rowLimit} fileChanged={fileChanged} onRowLimit={(limit) => vscode.postMessage({ type: "rowLimit", rowLimit: limit })} />
         {result && result.variants.length > 1 && (
           <div className="segmented" role="group" aria-label="Version">
@@ -214,6 +246,7 @@ function RunBody({ run, texts, cancelling, onCancel }: { run: RunView; texts: Ce
 }
 
 function Running({ startedAt, cancelling, onCancel }: { startedAt: number; cancelling: boolean; onCancel(): void }) {
+  const { queries } = useContext(QueryControlsContext);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 100);
@@ -223,7 +256,7 @@ function Running({ startedAt, cancelling, onCancel }: { startedAt: number; cance
     <div className="state">
       <div className="progress" aria-hidden="true" />
       <p className="elapsed" aria-live="off">
-        {runningText(cancelling, now - startedAt)}
+        {runningText(cancelling, now - startedAt, limitNote(queries, startedAt))}
       </p>
       <CancelButton cancelling={cancelling} onCancel={onCancel} />
     </div>
@@ -231,6 +264,7 @@ function Running({ startedAt, cancelling, onCancel }: { startedAt: number; cance
 }
 
 function Problem({ result }: { result: PreviewResult }) {
+  const { fileChanged } = useContext(QueryControlsContext);
   const problem = result.problem;
   const tone = outcomeTone(result.outcome);
   if (!problem) return result.outcome === "cancelled" && !result.page ? <div className="problem tone-info">Cancelled. Nothing more was read.</div> : null;
@@ -242,6 +276,13 @@ function Problem({ result }: { result: PreviewResult }) {
           <code>{problem.command}</code>
           <button className="button" onClick={() => vscode.postMessage({ type: "copy", text: problem.command!, what: "the command" })}>
             Copy
+          </button>
+        </div>
+      )}
+      {result.outcome === "timedOut" && (
+        <div className="problem-actions">
+          <button className="button primary" disabled={fileChanged} title={fileChanged ? RERUN_FILE_CHANGED : undefined} onClick={() => vscode.postMessage({ type: "rerunKeptAlive" })}>
+            {RUN_WITHOUT_LIMIT}
           </button>
         </div>
       )}

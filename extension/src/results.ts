@@ -8,6 +8,7 @@ import type { RenderVariantName } from "./generated/RenderVariantName";
 import type { ResultCell } from "./generated/ResultCell";
 import type { ResultColumn } from "./generated/ResultColumn";
 import type { ResultPage } from "./generated/ResultPage";
+import type { LimitNote, QueriesView } from "./queries";
 import type { RunView } from "./scratchRun";
 
 export const ROW_LIMITS = [50, 200, 1000, 5000] as const;
@@ -34,10 +35,12 @@ export type ResultsView =
 
 export type ResultsHostMessage =
   /**
-   * `fileChanged`: the file of a run of a selection changed since it ran, so it cannot be run again as it was. `run`: the
-   * run the view belongs to, so that Cancel knows the run it was chosen in.
+   * The open query's view. `fileChanged`: the file of a run of a selection changed since it ran, so it cannot be run again
+   * as it was. `run`: the run the view belongs to, so that Cancel knows the run it was chosen in. `queries`: the row of tabs.
    */
-  | { type: "view"; view: ResultsView; rowLimit: number; fileChanged: boolean; run: number; binaryFormat: BinaryFormat }
+  | { type: "view"; view: ResultsView; rowLimit: number; fileChanged: boolean; run: number; binaryFormat: BinaryFormat; queries: QueriesView }
+  /** Another query than the open one changed: only the row of tabs is sent again, not the rows of the open query. */
+  | { type: "queries"; queries: QueriesView }
   | { type: "cellText"; resultId: number; row: number; column: number; text: string | null; error?: string };
 
 /** A view of a run or statement that still goes on. */
@@ -62,9 +65,18 @@ export type ResultsWebviewMessage =
   | { type: "saveCsv"; textColumns: number[] }
   | { type: "trace"; column: number }
   | { type: "cellText"; resultId: number; row: number; column: number }
-  | { type: "openEntry"; index: number };
+  | { type: "openEntry"; index: number }
+  /** `id`: a tab the host issued; the host acts on no other. */
+  | { type: "selectQuery"; id: string }
+  | { type: "closeQuery"; id: string }
+  /** The Keep alive switch of the open query. */
+  | { type: "keepAlive"; on: boolean }
+  /** Run again without the time limit: Keep alive on, and the open query runs again. */
+  | { type: "rerunKeptAlive" };
 
 const isIndex = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+const isQueryId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 64;
 
 /** Validates what the webview posts; anything else is dropped. */
 export function parseResultsMessage(raw: unknown): ResultsWebviewMessage | undefined {
@@ -77,7 +89,13 @@ export function parseResultsMessage(raw: unknown): ResultsWebviewMessage | undef
     case "goLive":
     case "openSql":
     case "bookmark":
+    case "rerunKeptAlive":
       return { type: msg.type };
+    case "selectQuery":
+    case "closeQuery":
+      return isQueryId(msg.id) ? { type: msg.type, id: msg.id } : undefined;
+    case "keepAlive":
+      return typeof msg.on === "boolean" ? { type: "keepAlive", on: msg.on } : undefined;
     case "saveCsv":
       return { type: "saveCsv", textColumns: Array.isArray(msg.textColumns) ? msg.textColumns.filter(isIndex) : [] };
     case "rowLimit":
@@ -136,9 +154,14 @@ export function isEmptyIncremental(result: Pick<PreviewResult, "variant" | "vari
   return result.variant === "normal" && result.variants.includes("fullRefresh") && result.page !== null && result.page.rows.length === 0;
 }
 
-/** The running line: Cancel shows at once, before the server confirms it. */
-export function runningText(cancelling: boolean, elapsedMs: number): string {
-  return `${cancelling ? "Cancelling…" : "Running"} · ${elapsedText(elapsedMs)}`;
+/**
+ * The running line: Cancel shows at once, before the server confirms it. `limit`: what the time limit does to the query,
+ * `stops at 60 s` (counted from the start of the line) or `kept alive`; not said while it is cancelled.
+ */
+export function runningText(cancelling: boolean, elapsedMs: number, limit?: LimitNote): string {
+  const line = `${cancelling ? "Cancelling…" : "Running"} · ${elapsedText(elapsedMs)}`;
+  if (cancelling || !limit) return line;
+  return limit.keptAlive ? `${line} · kept alive` : `${line} · stops at ${Math.max(1, Math.round(limit.stopsAtMs / 1000))} s`;
 }
 
 export const LIVE_HINT = "dbt S2 must be live: run dbt S2: Go Live first.";

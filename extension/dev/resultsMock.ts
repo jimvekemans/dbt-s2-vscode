@@ -1,12 +1,13 @@
 // A stand-in for the VS Code webview API: answers the Results app with golden pages and texts.
 // URL parameters: theme=light|dark|hc, state=<one of STATES below>, bench=1 scrolls the grid and logs frame times,
-// binary=text as if dbtS2.live.binaryFormat said text.
+// binary=text as if dbtS2.live.binaryFormat said text. The states of QUERY_SETS hold several queries, as the host's list does.
 
 import type { PreviewResult } from "../src/generated/PreviewResult";
 import type { ResultCell } from "../src/generated/ResultCell";
 import type { ResultColumn } from "../src/generated/ResultColumn";
 import type { ResultPage } from "../src/generated/ResultPage";
-import type { ResultsHostMessage, ResultsView, ResultsWebviewMessage } from "../src/results";
+import { endStateOf, type QueriesView, type QueryTab } from "../src/queries";
+import { goesOn, type ResultsHostMessage, type ResultsView, type ResultsWebviewMessage } from "../src/results";
 import { stateOf, type RunEntry, type RunView } from "../src/scratchRun";
 import messages from "../../server/fixtures/live/goldens/messages.md";
 import probeJson from "../../server/fixtures/live/goldens/result_page_type_probe.json";
@@ -194,7 +195,7 @@ const STATES: Record<string, () => ResultsView> = {
       header: golden("result-header-time-limit"),
       model: "customer_orders",
       page: null,
-      problem: { message: "Stopped after 60 s, the time limit in dbtS2.live.timeoutSeconds. The query was stopped on the server too.", code: null, command: null },
+      problem: { message: golden("preview-time-limit"), code: null, command: null },
     }),
   }),
   connectionLost: () => ({
@@ -269,6 +270,9 @@ const SIX: Planned[] = [
 
 const SIX_DONE: Planned[] = SIX.map((statement, index): Planned => (index < 4 ? statement : { ...statement, ends: "rows" }));
 
+/** Six statements that all returned rows. */
+const SIX_OK: Planned[] = SIX.map((statement): Planned => ({ ...statement, ends: "rows" }));
+
 /** A hundred statements: mostly rows, a failure now and then, and the run stopped when the connection was lost at the 91st. */
 const HUNDRED: Planned[] = Array.from({ length: 100 }, (_, index) => ({
   line: index * 3 + 1,
@@ -286,13 +290,109 @@ STATES.runDone = () => fixtureRun(SIX_DONE, 2400, 0);
 STATES.runSelectionChanged = () => fixtureRun(SIX_DONE, 2400, 0);
 STATES.run100 = () => fixtureRun(HUNDRED, 14_200, 41);
 
+// The queries of the panel
+
+/** What the host keeps of one query: its tab, what it shows, and when its time limit stops it. */
+interface MockQuery {
+  tab: QueryTab;
+  view: ResultsView;
+  stopsAt: number | null;
+}
+
+const ago = (seconds: number) => Date.now() - seconds * 1000;
+
+function mockQuery(id: string, title: string, view: ResultsView, tab: Partial<QueryTab> = {}): MockQuery {
+  const run = view.kind === "run" ? view.run : undefined;
+  const startedAt = tab.startedAt ?? (view.kind === "running" ? view.startedAt : ago(3));
+  const state = goesOn(view) ? "running" : endStateOf(view);
+  const statements = run?.entries.length ?? 0;
+  const at = run && run.elapsedMs === undefined ? run.entries.findIndex((entry) => entry.state === "running") + 1 : 0;
+  const query: MockQuery = { tab: { id, title, state, startedAt, statements, at, keepAlive: false, unseen: false, ...tab }, view, stopsAt: null };
+  // The limit of a run of statements counts from the statement that runs.
+  const since = run?.entries.find((entry) => entry.state === "running")?.startedAt ?? startedAt;
+  query.stopsAt = state === "running" && !query.tab.keepAlive ? since + 60_000 : null;
+  return query;
+}
+
+const model = (name: string, header: string, overrides: Partial<PreviewResult> = {}): ResultsView => ({ kind: "result", result: result({ header, model: name, page: generated(40, 7), ...overrides }) });
+const rejected = (name: string): ResultsView => ({
+  kind: "result",
+  result: result({ outcome: "rejected", header: golden("result-header-rejected"), model: name, page: null, problem: { message: golden("diagnostic-unknown-column"), code: 1054, command: null } }),
+});
+
+/** The states with several queries: the queries, and which one is open. */
+const QUERY_SETS: Record<string, () => { queries: MockQuery[]; open: string }> = {
+  queries2: () => ({
+    queries: [mockQuery("q1", "type_probe", STATES.probe()), mockQuery("q2", "customer_orders", rejected("customer_orders"))],
+    open: "q1",
+  }),
+  queriesRunning: () => ({
+    queries: [
+      mockQuery("q1", "order_payments.paid", { kind: "running", what: "Previewing paid in order_payments…", startedAt: ago(12.4) }),
+      mockQuery("q2", "checks.sql", fixtureRun(SIX, undefined, 4), { startedAt: ago(31) }),
+      mockQuery("q3", "stg_orders", model("stg_orders", "stg_orders · default · 40 rows · 0.4 s"), { unseen: true }),
+    ],
+    open: "q1",
+  }),
+  keepAliveOn: () => ({
+    queries: [
+      mockQuery("q1", "order_payments", { kind: "running", what: "Previewing order_payments…", startedAt: ago(65.2) }, { keepAlive: true }),
+      mockQuery("q2", "stg_orders", model("stg_orders", "stg_orders · default · 40 rows · 0.4 s")),
+    ],
+    open: "q1",
+  }),
+  timedOutOffer: () => ({
+    queries: [mockQuery("q1", "customer_orders", STATES.timedOut()), mockQuery("q2", "stg_orders", model("stg_orders", "stg_orders · default · 40 rows · 0.4 s"))],
+    open: "q1",
+  }),
+  queries8: () => ({
+    queries: [
+      mockQuery("q1", "stg_orders", model("stg_orders", "stg_orders · default · 40 rows · 0.4 s")),
+      mockQuery("q2", "order_payments.paid", { kind: "running", what: "Previewing paid in order_payments…", startedAt: ago(12.4) }),
+      mockQuery("q3", "checks.sql", fixtureRun(SIX_OK, 2400, 0)),
+      mockQuery("q4", "customer_orders", STATES.timedOut()),
+      mockQuery("q5", "daily_revenue_by_region_and_sales_channel", rejected("daily_revenue_by_region_and_sales_channel")),
+      mockQuery("q6", "checks.sql (2)", fixtureRun(SIX, undefined, 4), { startedAt: ago(65) }),
+      mockQuery("q7", "stg_payments", STATES.cancelled(), { unseen: true }),
+      mockQuery("q8", "Untitled-1:14", model("Untitled-1", "Untitled-1 · line 14 · default · 3 rows · 0.1 s")),
+    ],
+    open: "q8",
+  }),
+};
+
 const state = params.get("state") ?? "probe";
 let current: ResultsView = (STATES[state] ?? STATES.probe)();
 let rowLimit = 200;
+/** The list the host would hold: one query for any state that shows one, several for the states of QUERY_SETS. */
+let queryList: MockQuery[] = [];
+let openId: string | null = null;
+const set = QUERY_SETS[state]?.();
+if (set) {
+  queryList = set.queries;
+  openId = set.open;
+  current = queryList.find((query) => query.tab.id === openId)!.view;
+} else if (current.kind !== "idle" && current.kind !== "offline") {
+  queryList = [mockQuery("q1", "order_payments", current)];
+  openId = "q1";
+}
+const openQuery = () => queryList.find((query) => query.tab.id === openId);
+const queriesView = (): QueriesView => ({
+  tabs: queryList.map((query) => query.tab),
+  selected: openId,
+  keepAlive: openQuery()?.tab.keepAlive ?? false,
+  timeoutSeconds: 60,
+  stopsAt: openQuery()?.stopsAt ?? null,
+});
 const send = (message: ResultsHostMessage) => window.postMessage(message, "*");
 const show = (view: ResultsView) => {
   current = view;
-  send({ type: "view", view, rowLimit, fileChanged: state === "runSelectionChanged", run: 1, binaryFormat: params.get("binary") === "text" ? "text" : "hex" });
+  const open = openQuery();
+  if (open) {
+    open.view = view;
+    open.tab.state = goesOn(view) ? "running" : endStateOf(view);
+    if (open.tab.state !== "running") open.stopsAt = null;
+  }
+  send({ type: "view", view, rowLimit, fileChanged: state === "runSelectionChanged", run: 1, binaryFormat: params.get("binary") === "text" ? "text" : "hex", queries: queriesView() });
 };
 
 /** One key at a time: React applies each before the next arrives. */
@@ -381,6 +481,39 @@ async function bench(): Promise<void> {
       case "openEntry":
         if (current.kind === "run") show({ kind: "run", run: { ...current.run, open: message.index, shown: RESULTS_OF_RUN.get(message.index) ?? null } as RunView });
         break;
+      case "selectQuery": {
+        const query = queryList.find((each) => each.tab.id === message.id);
+        if (!query) break;
+        openId = query.tab.id;
+        query.tab.unseen = false;
+        show(query.view);
+        break;
+      }
+      case "closeQuery": {
+        const at = queryList.findIndex((each) => each.tab.id === message.id);
+        if (at < 0) break;
+        queryList.splice(at, 1);
+        if (openId === message.id) openId = (queryList[at] ?? queryList[at - 1])?.tab.id ?? null;
+        show(openQuery()?.view ?? { kind: "idle", live: true });
+        break;
+      }
+      case "keepAlive": {
+        const query = openQuery();
+        if (!query) break;
+        query.tab.keepAlive = message.on;
+        // Off: the limit counts from this moment, whatever the run has been through.
+        query.stopsAt = query.tab.state === "running" && !message.on ? Date.now() + 60_000 : null;
+        show(query.view);
+        break;
+      }
+      case "rerunKeptAlive": {
+        const query = openQuery();
+        if (!query) break;
+        query.tab.keepAlive = true;
+        query.tab.startedAt = Date.now();
+        show({ kind: "running", what: `Previewing ${query.tab.title}…`, startedAt: query.tab.startedAt });
+        break;
+      }
       case "cellText": {
         const cell = current.kind === "result" ? current.result.page?.rows[message.row]?.[message.column] : undefined;
         const repeated = cell && typeof cell === "object" ? cell.text.repeat(Math.ceil(cell.length / cell.text.length)).slice(0, cell.length) : null;

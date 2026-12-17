@@ -11,10 +11,12 @@ use ts_rs::TS;
 
 mod authoring;
 mod project_task;
+mod queries;
 mod typescript;
 
 pub use authoring::*;
 pub use project_task::*;
+pub use queries::*;
 pub use typescript::export_typescript;
 
 pub mod method {
@@ -58,8 +60,9 @@ pub mod method {
     pub const SYNC_CATALOG: &str = "dbtS2/syncCatalog";
     /// [`super::PreviewParams`] → [`super::PreviewResult`], once the rows are in, the
     /// statement was refused or failed, or the request was cancelled with
-    /// `$/cancelRequest`. A newer preview cancels the one that is running. Fails while
-    /// offline, and with [`super::NoLineage`] when the file has no lineage.
+    /// `$/cancelRequest`. It runs beside the queries that run, on a session of its own:
+    /// at most 4 at once, and the fifth fails with `RequestFailed` and one sentence.
+    /// Fails while offline, and with [`super::NoLineage`] when the file has no lineage.
     pub const PREVIEW_ROWS: &str = "dbtS2/previewRows";
     /// [`super::CheckParams`] → [`super::CheckResult`]: SingleStore's result shape of
     /// the saved model, without rows. Its problems are published on the template; a
@@ -67,19 +70,26 @@ pub mod method {
     pub const CHECK_MODEL: &str = "dbtS2/checkModel";
     /// [`super::ScratchRunParams`] → [`super::PreviewResult`]: the SELECT on a line of
     /// a scratch SQL file, `ref` and `source` filled in, through the read-only guard.
-    /// Cancelled like a preview; a newer preview or run replaces it. With a `target`
+    /// Cancelled like a preview, and runs beside the others like one. With a `target`
     /// other than the editor's, it runs on a connection of that target's own.
     pub const RUN_SCRATCH: &str = "dbtS2/runScratch";
     /// [`super::ScratchFileRunParams`] → [`super::ScratchRunEnd`]: the statements of a
     /// selection or a whole scratch file, one after another, each as `RUN_SCRATCH`
     /// sends one. Each is told by [`SCRATCH_RUN_PROGRESS`] as it runs and ends; the
     /// answer says how the run ended. Cancelled like a preview, which stops the
-    /// statements still to run; a newer preview or run replaces it. Fails, with
-    /// nothing run, for a file of more than 100 statements.
+    /// statements still to run; the run takes one of the 4 lanes as a preview does.
+    /// Fails, with nothing run, for a file of more than 100 statements.
     pub const RUN_SCRATCH_FILE: &str = "dbtS2/runScratchFile";
     /// Notification, server to client, while a `RUN_SCRATCH_FILE` runs:
     /// [`super::ScratchRunProgress`].
     pub const SCRATCH_RUN_PROGRESS: &str = "dbtS2/scratchRunProgress";
+    /// Notification, client to server: [`super::KeepQueryAliveParams`]. Lifts the time
+    /// limit of the query with that token while it runs, or sets the limit again, to
+    /// count from then. An unknown or ended query is ignored.
+    pub const KEEP_QUERY_ALIVE: &str = "dbtS2/keepQueryAlive";
+    /// Notification, client to server: [`super::CloseQueryParams`]. Cancels the query
+    /// with that token if it runs, and forgets the rows kept for it.
+    pub const CLOSE_QUERY: &str = "dbtS2/closeQuery";
     /// [`super::RunTargetParams`] → [`super::ConnectionTarget`]: where a scratch
     /// statement run on that target would connect, for the consent prompt. Resolves the
     /// project under the target in a child process; sends nothing to the warehouse.
@@ -93,7 +103,8 @@ pub mod method {
     /// client asks the user first, with the `profilePrompt` of an explain.
     pub const PROFILE_QUERY: &str = "dbtS2/profileQuery";
     /// [`super::CellTextParams`] → [`super::CellText`]: the whole value of a cell the
-    /// page shows shortened. Fails once a newer result replaced it.
+    /// page shows shortened. Fails once the rows are no longer kept: its query ran
+    /// again, was closed, or older rows went to make room.
     pub const CELL_TEXT: &str = "dbtS2/cellText";
     /// No params → [`super::StatementLog`].
     pub const STATEMENT_LOG: &str = "dbtS2/statementLog";
@@ -672,6 +683,15 @@ pub struct PreviewParams {
     #[serde(default)]
     #[ts(optional)]
     pub inline_limit: Option<u32>,
+    /// Names this query in `dbtS2/keepQueryAlive` and `dbtS2/closeQuery`, and the rows
+    /// kept for it. Absent: the server names it, and nothing can switch its limit.
+    #[serde(default)]
+    #[ts(optional)]
+    pub query_token: Option<String>,
+    /// The query starts with no time limit; `timeoutSeconds` is the limit it gets when
+    /// that is switched off.
+    #[serde(default)]
+    pub keep_alive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -890,6 +910,15 @@ pub struct ScratchFileRunParams {
     pub accepted: Option<AcceptedTarget>,
     /// Names this run in its progress.
     pub progress_token: String,
+    /// Names this run in `dbtS2/keepQueryAlive` and `dbtS2/closeQuery`, and the rows
+    /// kept for it. Absent: the server names it, and nothing can switch its limit.
+    #[serde(default)]
+    #[ts(optional)]
+    pub query_token: Option<String>,
+    /// The query starts with no time limit; `timeoutSeconds` is the limit it gets when
+    /// that is switched off.
+    #[serde(default)]
+    pub keep_alive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -979,6 +1008,15 @@ pub struct ScratchRunParams {
     #[serde(default)]
     #[ts(optional)]
     pub accepted: Option<AcceptedTarget>,
+    /// Names this query in `dbtS2/keepQueryAlive` and `dbtS2/closeQuery`, and the rows
+    /// kept for it. Absent: the server names it, and nothing can switch its limit.
+    #[serde(default)]
+    #[ts(optional)]
+    pub query_token: Option<String>,
+    /// The query starts with no time limit; `timeoutSeconds` is the limit it gets when
+    /// that is switched off.
+    #[serde(default)]
+    pub keep_alive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

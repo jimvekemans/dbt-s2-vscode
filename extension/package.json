@@ -238,6 +238,11 @@
         "category": "dbt S2"
       },
       {
+        "command": "dbtS2.showQueries",
+        "title": "Show Running Queries",
+        "category": "dbt S2"
+      },
+      {
         "command": "dbtS2.showStatementLog",
         "title": "Show Statement Log",
         "category": "dbt S2"
@@ -484,6 +489,10 @@
         },
         {
           "command": "dbtS2.showBookmarks",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.showQueries",
           "when": "dbtS2.active"
         },
         {
@@ -763,21 +772,6 @@
       ],
       "view/title": [
         {
-          "command": "dbtS2.showPlanDiagram",
-          "when": "view == dbtS2.queryPlan",
-          "group": "navigation@0"
-        },
-        {
-          "command": "dbtS2.profile",
-          "when": "view == dbtS2.queryPlan",
-          "group": "navigation@1"
-        },
-        {
-          "command": "dbtS2.openRawPlan",
-          "when": "view == dbtS2.queryPlan",
-          "group": "navigation@2"
-        },
-        {
           "command": "dbtS2.reindex",
           "when": "view == dbtS2.lineage",
           "group": "navigation@9"
@@ -838,13 +832,8 @@
     "views": {
       "dbtS2": [
         {
-          "id": "dbtS2.columnTrace",
-          "name": "Column Trace",
-          "when": "dbtS2.active"
-        },
-        {
-          "id": "dbtS2.queryPlan",
-          "name": "Query Plan",
+          "id": "dbtS2.actions",
+          "name": "Actions",
           "when": "dbtS2.active"
         }
       ],
@@ -889,16 +878,6 @@
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "dbtS2.columnTrace",
-        "contents": "Put the cursor on a column in a model to see where it comes from and what it feeds."
-      },
-      {
-        "view": "dbtS2.queryPlan",
-        "contents": "While live, choose Explain above a model or a scratch SQL statement to see SingleStore's plan here."
-      }
-    ],
     "configuration": {
       "title": "dbt S2",
       "properties": {
@@ -2107,7 +2086,7 @@
             "description": "A column's path to its source tables, hop by hop, beside your code.\n[Trace a column](command:dbtS2.tourLineage)",
             "media": {
               "image": "media/walkthrough/lineage.png",
-              "altText": "The Column Trace view: a column of a model and the source column it is copied from."
+              "altText": "The Lineage panel: a column of a model and the source column it is copied from."
             },
             "completionEvents": [
               "onCommand:dbtS2.tourLineage",

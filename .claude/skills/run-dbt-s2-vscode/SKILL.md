@@ -43,6 +43,7 @@ $D quit                                          # stops only the container it s
 | `type TEXT` | inserted where the focus is: the quick pick, the editor |
 | `wait TEXT [SECONDS [SCOPE]]` | until TEXT (or `/regex/`) shows, 60 s by default, 240 at most; prints that line |
 | `text [SCOPE]` | visible text: `workbench` (default), `statusbar`, `panel`, `sidebar`, `editor`, `code` (the open file's lines), `notifications`, `webview`, or a CSS selector |
+| `rows [PANE]` | every row of the tree in a pane of the side bar (`Actions` by default), one line each: index, depth, `-` open or `+` shut, label and description; scrolls through the list |
 | `shot [NAME]` | full-screen PNG, 1440x900; prints its absolute path |
 
 By palette instead of id: `$D key ctrl+shift+p`, `$D type dbt S2: Show Rules`, `$D key Enter`.
@@ -74,6 +75,7 @@ scripts/e2e.sh mini
 ## Gotchas
 
 - **Refactor File does not end until its preview is applied or discarded.** `command dbtS2.refactorFile` answers `still running after 3 s`, and Escape does not close the preview. End it with `command refactorPreview.discard` (or `refactorPreview.apply`, which writes the fixture copy).
+- **The Actions tree is a virtual list: `text sidebar` shows only the rows in sight.** The trace sits under the *Trace Column* row and the plan under *Explain Model*, below twenty other rows, so read them with `rows`, which scrolls through the list and says `NOT whole` when it missed some. A real click or double click, for a check by hand, is `Input.dispatchMouseEvent` over CDP (`e2e/cdp.cjs` has `click`); `drive.sh` has no step for it.
 - **Show Rules, Lineage and Results are webviews.** `text editor` returns only the tab titles; `text webview` and `wait TEXT 30 webview` read them. `text editor` also puts the line numbers apart from the code; `text code` does not.
 - **Warnings that are no fault.** The CLI prints `[warn] environment variable not set; using an offline placeholder  variable=S2_HOST ...` and the status bar shows a warning sign: the fixtures' `profiles.yml` reads variables nothing sets. `build-server.sh` prints four `patch ... was not used in the crate graph` warnings and ends with `Finished`.
 - **`style` counts lines in the model after its changes** (the text `--out` writes): it names `line 21` of `customer_orders.sql`, which has 16 lines on disk.

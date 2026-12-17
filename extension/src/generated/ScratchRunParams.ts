@@ -21,4 +21,14 @@ target?: string,
  * For another target: the host, port and user the user accepted for it. The run
  * is refused when the target now resolves to another one.
  */
-accepted?: AcceptedTarget, };
+accepted?: AcceptedTarget, 
+/**
+ * Names this query in `dbtS2/keepQueryAlive` and `dbtS2/closeQuery`, and the rows
+ * kept for it. Absent: the server names it, and nothing can switch its limit.
+ */
+queryToken?: string, 
+/**
+ * The query starts with no time limit; `timeoutSeconds` is the limit it gets when
+ * that is switched off.
+ */
+keepAlive: boolean, };

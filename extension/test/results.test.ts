@@ -215,6 +215,35 @@ test("the webview may only post known messages", () => {
   assert.equal(parseResultsMessage({ type: "exec", text: "x" }), undefined);
 });
 
+test("the webview may select, close and keep alive, and nothing it cannot name", () => {
+  assert.deepEqual(parseResultsMessage({ type: "selectQuery", id: "q2" }), { type: "selectQuery", id: "q2" });
+  assert.deepEqual(parseResultsMessage({ type: "closeQuery", id: "q12" }), { type: "closeQuery", id: "q12" });
+  assert.deepEqual(parseResultsMessage({ type: "keepAlive", on: true }), { type: "keepAlive", on: true });
+  assert.deepEqual(parseResultsMessage({ type: "keepAlive", on: false }), { type: "keepAlive", on: false });
+  assert.deepEqual(parseResultsMessage({ type: "rerunKeptAlive" }), { type: "rerunKeptAlive" });
+  // Malformed: dropped, not repaired.
+  for (const bad of [
+    { type: "selectQuery" },
+    { type: "selectQuery", id: 2 },
+    { type: "selectQuery", id: "" },
+    { type: "selectQuery", id: "x".repeat(65) },
+    { type: "selectQuery", id: null },
+    { type: "selectQuery", id: { toString: () => "q1" } },
+    { type: "closeQuery" },
+    { type: "closeQuery", id: ["q1"] },
+    { type: "closeQuery", id: 0 },
+    { type: "keepAlive" },
+    { type: "keepAlive", on: "true" },
+    { type: "keepAlive", on: 1 },
+    { type: "keepAlive", on: null },
+  ]) {
+    assert.equal(parseResultsMessage(bad), undefined, JSON.stringify(bad));
+  }
+  // Only what the message names comes through: an extra field is not carried along.
+  assert.deepEqual(parseResultsMessage({ type: "rerunKeptAlive", keepAlive: false, id: "q1" }), { type: "rerunKeptAlive" });
+  assert.deepEqual(parseResultsMessage({ type: "closeQuery", id: "q1", token: "abc" }), { type: "closeQuery", id: "q1" });
+});
+
 test("times read as the goldens write them, and Open SQL says what was sent", () => {
   assert.deepEqual([elapsedText(420), elapsedText(12_300), elapsedText(65_000)], ["0.4 s", "12 s", "1 min 05 s"]);
   assert.equal(sqlPreamble(result({ cte: "paid" })), "-- This is what was sent to the warehouse for paid in order_payments, target default.\n");
@@ -240,6 +269,14 @@ test("nothing in the Results panel says ADBC, Arrow, sidecar or snapshot", () =>
 test("cancel_shows_cancelling_at_once", () => {
   assert.equal(runningText(false, 3400), "Running · 3.4 s");
   assert.equal(runningText(true, 3400), "Cancelling… · 3.4 s");
+  assert.equal(runningText(true, 3400, { keptAlive: true }), "Cancelling… · 3.4 s", "a query that is cancelled says nothing of its limit");
+});
+
+test("the running line says when the time limit stops the query, or that it has none", () => {
+  assert.equal(runningText(false, 12_000, { keptAlive: false, stopsAtMs: 60_000 }), "Running · 12 s · stops at 60 s");
+  assert.equal(runningText(false, 65_000, { keptAlive: true }), "Running · 1 min 05 s · kept alive");
+  assert.equal(runningText(false, 41_000, { keptAlive: false, stopsAtMs: 101_000 }), "Running · 41 s · stops at 101 s");
+  assert.equal(runningText(false, 1_000, { keptAlive: false, stopsAtMs: 400 }), "Running · 1.0 s · stops at 1 s", "never at 0 s");
 });
 
 test("an_empty_incremental_run_offers_the_full_refresh", () => {

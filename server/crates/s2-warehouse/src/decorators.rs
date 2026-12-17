@@ -106,6 +106,10 @@ impl<W: Warehouse> Warehouse for LoggedWarehouse<W> {
         self.inner.close()
     }
 
+    fn close_session(&self, channel: Channel) -> Result<(), WarehouseError> {
+        self.inner.close_session(channel)
+    }
+
     fn conversion_level(&self) -> Option<ConversionLevel> {
         self.inner.conversion_level()
     }
@@ -175,6 +179,10 @@ impl<Out: Write + Send> Warehouse for PrintSqlWarehouse<Out> {
     }
 
     fn close(&self) -> Result<(), WarehouseError> {
+        Ok(())
+    }
+
+    fn close_session(&self, _channel: Channel) -> Result<(), WarehouseError> {
         Ok(())
     }
 }

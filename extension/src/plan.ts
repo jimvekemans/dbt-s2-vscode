@@ -1,20 +1,21 @@
-// Query Plan: SingleStore's plan of a model, CTE or scratch statement as a tree in the
-// side bar, flagged steps first in sight; Profile asks first, then shows what each step did.
+// Query plan: SingleStore's plan of a model, CTE or scratch statement, drawn as an outline under the Explain row of the Actions
+// tree, flagged steps first in sight; Profile asks first, then shows what each step did.
 
 import * as vscode from "vscode";
+import { rowItem } from "./actionItem";
+import { EXPLAIN_ROW } from "./actionsText";
+import type { Branch, BranchHost } from "./branch";
 import { EXPLAIN_COMMAND, EXPLAIN_QUERY, PROFILE_QUERY } from "./generated/methods";
 import type { PlanParams } from "./generated/PlanParams";
 import type { PlanResult } from "./generated/PlanResult";
-import type { PlanStep } from "./generated/PlanStep";
 import { viewOf } from "./planBridge";
 import { NOT_LIVE } from "./liveText";
-import { describeMoves, PLAN_TEXT } from "./planCards";
+import { PLAN_TEXT } from "./planCards";
 import { PlanDiagram } from "./planPanel";
-import { gatherFindings, stepDescription, stepLabel } from "./planText";
+import { childSteps, explainedWhat, messageNode, outline, outlineBase, welcomeNode, type PlanNode } from "./planOutline";
+import { stepDescription, stepLabel } from "./planText";
 import type { ProjectServer, Projects } from "./projects";
 import { errorText } from "./reportDocuments";
-
-type Node = { type: "step"; step: PlanStep; path: number[] } | { type: "message"; text: string; tooltip?: string; icon: string };
 
 interface Asked {
   server: ProjectServer;
@@ -23,12 +24,15 @@ interface Asked {
   character: number | undefined;
 }
 
-export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposable {
-  private readonly changed = new vscode.EventEmitter<Node | undefined>();
-  readonly onDidChangeTreeData = this.changed.event;
-  private readonly view: vscode.TreeView<Node>;
+export class QueryPlan implements Branch<PlanNode>, vscode.Disposable {
+  readonly rowId = EXPLAIN_ROW;
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChange = this.changed.event;
+  private host: BranchHost | undefined;
   private result: PlanResult | undefined;
-  private message: Node | undefined;
+  private message: PlanNode | undefined;
+  /** Counts what the outline showed: the rows of one result are not those of the next, so each starts as new. */
+  private serial = 0;
   private asked: Asked | undefined;
   private running: vscode.CancellationTokenSource | undefined;
   private readonly diagram: PlanDiagram;
@@ -38,20 +42,29 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     extensionUri: vscode.Uri,
     private readonly projects: Projects,
   ) {
-    this.view = vscode.window.createTreeView("dbtS2.queryPlan", { treeDataProvider: this, showCollapseAll: true });
     this.diagram = new PlanDiagram(extensionUri, { profile: () => void this.profile(), openRaw: () => void this.openRaw() });
     this.disposables.push(
-      this.view,
+      this.changed,
       this.diagram,
-      this.view.onDidChangeSelection((event) => {
-        const picked = event.selection[0];
-        if (picked?.type === "step") this.diagram.select(picked.path);
-      }),
       vscode.commands.registerCommand("dbtS2.showPlanDiagram", () => this.showDiagram()),
       vscode.commands.registerCommand(EXPLAIN_COMMAND, (arg?: unknown, line?: unknown, character?: unknown) => this.explainIn(arg, line, character)),
       vscode.commands.registerCommand("dbtS2.profile", () => this.profile()),
       vscode.commands.registerCommand("dbtS2.openRawPlan", () => this.openRaw()),
     );
+  }
+
+  attach(host: BranchHost): void {
+    this.host = host;
+  }
+
+  /** What was explained, when the result says so; empty while only a sentence is held. */
+  description(): string | undefined {
+    if (this.result) return explainedWhat(this.result);
+    return this.message ? "" : undefined;
+  }
+
+  selected(node: PlanNode): void {
+    if (node.kind === "step") this.diagram.select(node.path);
   }
 
   private async explainIn(arg: unknown, line: unknown, character: unknown): Promise<void> {
@@ -82,13 +95,8 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     if (answer === button) await this.ask(PROFILE_QUERY, asked, explained);
   }
 
-  /** A profile carries the token of the explain whose question was asked. */
-  private async ask(method: string, asked: Asked, explained?: string): Promise<void> {
+  private params(asked: Asked, explained: string | undefined): PlanParams {
     const { server, uri, line, character } = asked;
-    if (server.status?.connection.phase !== "live") return this.show({ type: "message", text: NOT_LIVE, icon: "plug" });
-    this.running?.cancel();
-    const cancel = new vscode.CancellationTokenSource();
-    this.running = cancel;
     const settings = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString());
     const params: PlanParams = {
@@ -102,31 +110,49 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     if (explained !== undefined) params.explained = explained;
     const fallbackTarget = settings.get<string>("live.fallbackTarget")?.trim();
     if (fallbackTarget) params.fallbackTarget = fallbackTarget;
-    await vscode.commands.executeCommand("dbtS2.queryPlan.focus");
-    this.show({ type: "message", text: method === PROFILE_QUERY ? PLAN_TEXT.profiling : PLAN_TEXT.explaining, icon: "loading~spin" });
+    return params;
+  }
+
+  /** A profile carries the token of the explain whose question was asked. */
+  private async ask(method: string, asked: Asked, explained?: string): Promise<void> {
+    const { server } = asked;
+    if (server.status?.connection.phase !== "live") return this.say(NOT_LIVE, "plug");
+    this.running?.cancel();
+    const cancel = new vscode.CancellationTokenSource();
+    this.running = cancel;
+    this.say(method === PROFILE_QUERY ? PLAN_TEXT.profiling : PLAN_TEXT.explaining, "loading~spin");
     try {
-      const result = await server.request<PlanResult>(method, params, cancel.token);
+      const result = await server.request<PlanResult>(method, this.params(asked, explained), cancel.token);
       if (this.running !== cancel) return;
-      this.result = result;
-      this.message = undefined;
-      this.view.message = result.header;
-      this.changed.fire(undefined);
+      this.holdResult(result);
       if (result.outcome === "plan") this.diagram.show(result);
       else this.diagram.follow(viewOf(result));
     } catch (error) {
-      if (this.running === cancel) this.show({ type: "message", text: errorText(error), icon: "error" });
+      if (this.running === cancel) this.say(errorText(error), "error", "quiet");
     } finally {
       if (this.running === cancel) this.running = undefined;
       cancel.dispose();
     }
   }
 
-  private show(message: Node): void {
-    this.message = message;
+  /**
+   * A sentence in place of the plan. Unless `quiet`, the row is opened too: the user asked, and the sentence is the answer.
+   * An answer that comes later, such as an error, does not take the view's focus back from what the user is doing.
+   */
+  private say(text: string, icon: string, how: "open" | "quiet" = "open"): void {
+    this.serial++;
     this.result = undefined;
-    this.view.message = undefined;
-    this.changed.fire(undefined);
-    if (message.type === "message") this.diagram.follow({ kind: "message", text: message.text, working: message.icon.startsWith("loading") });
+    this.message = messageNode(`${outlineBase(this.serial)}/message`, text, { icon });
+    this.changed.fire();
+    this.diagram.follow({ kind: "message", text, working: icon.startsWith("loading") });
+    if (how === "open") void this.host?.open();
+  }
+
+  private holdResult(result: PlanResult): void {
+    this.serial++;
+    this.result = result;
+    this.message = undefined;
+    this.changed.fire();
   }
 
   private showDiagram(): void {
@@ -150,46 +176,56 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     await vscode.window.showTextDocument(document, { preview: true });
   }
 
-  getChildren(node?: Node): Node[] {
-    if (node) return node.type === "step" ? node.step.children.map((step, index) => ({ type: "step", step, path: [...node.path, index] })) : [];
+  children(node?: PlanNode): PlanNode[] {
+    if (node) return node.kind === "step" ? childSteps(node) : [];
     if (this.message) return [this.message];
-    const result = this.result;
-    if (!result) return [];
-    if (result.outcome !== "plan") {
-      const text = result.problem?.message ?? result.header;
-      return [{ type: "message", text, tooltip: result.problem?.command ?? undefined, icon: "warning" }];
-    }
-    const findings = gatherFindings(result.steps).length;
-    const steps: Node[] = result.steps.map((step, index) => ({ type: "step", step, path: [index] }));
-    return findings === 0 ? steps : [{ type: "message", text: describeMoves(findings), icon: "warning" }, ...steps];
+    if (this.result) return outline(outlineBase(this.serial), this.result);
+    return [welcomeNode(outlineBase(this.serial))];
   }
 
-  getTreeItem(node: Node): vscode.TreeItem {
-    if (node.type === "message") {
-      const item = new vscode.TreeItem(node.text, vscode.TreeItemCollapsibleState.None);
-      item.iconPath = new vscode.ThemeIcon(node.icon);
-      item.tooltip = node.tooltip ?? node.text;
-      return item;
+  parent(node: PlanNode): PlanNode | undefined {
+    return node.parent;
+  }
+
+  treeItem(node: PlanNode): vscode.TreeItem {
+    switch (node.kind) {
+      case "message":
+        return messageItem(node);
+      case "command":
+        return rowItem(node.row, undefined, vscode.TreeItemCollapsibleState.None);
+      case "step":
+        return stepItem(node);
     }
-    const { step } = node;
-    const collapsed = step.children.length === 0 ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded;
-    const item = new vscode.TreeItem(stepLabel(step), collapsed);
-    item.description = stepDescription(step);
-    item.tooltip = step.finding ?? stepLabel(step);
-    if (step.flag) item.iconPath = new vscode.ThemeIcon("warning", new vscode.ThemeColor("list.warningForeground"));
-    else if (step.location) item.iconPath = new vscode.ThemeIcon("database");
-    if (step.location) {
-      const uri = vscode.Uri.parse(step.location.uri);
-      const { start, end } = step.location.range;
-      const selection = new vscode.Range(start.line, start.character, end.line, end.character);
-      item.command = { title: "Open", command: "vscode.open", arguments: [uri, { selection }] };
-    }
-    return item;
   }
 
   dispose(): void {
     this.running?.cancel();
     for (const d of this.disposables) d.dispose();
-    this.changed.dispose();
   }
+}
+
+function messageItem(node: Extract<PlanNode, { kind: "message" }>): vscode.TreeItem {
+  const item = new vscode.TreeItem(node.text, vscode.TreeItemCollapsibleState.None);
+  item.id = node.id;
+  item.iconPath = new vscode.ThemeIcon(node.icon, node.muted ? new vscode.ThemeColor("descriptionForeground") : undefined);
+  item.tooltip = node.tooltip;
+  return item;
+}
+
+function stepItem(node: Extract<PlanNode, { kind: "step" }>): vscode.TreeItem {
+  const { step } = node;
+  const collapsed = step.children.length === 0 ? vscode.TreeItemCollapsibleState.None : vscode.TreeItemCollapsibleState.Expanded;
+  const item = new vscode.TreeItem(stepLabel(step), collapsed);
+  item.id = node.id;
+  item.description = stepDescription(step);
+  item.tooltip = step.finding ?? stepLabel(step);
+  if (step.flag) item.iconPath = new vscode.ThemeIcon("warning", new vscode.ThemeColor("list.warningForeground"));
+  else if (step.location) item.iconPath = new vscode.ThemeIcon("database");
+  if (step.location) {
+    const uri = vscode.Uri.parse(step.location.uri);
+    const { start, end } = step.location.range;
+    const selection = new vscode.Range(start.line, start.character, end.line, end.character);
+    item.command = { title: "Open", command: "vscode.open", arguments: [uri, { selection }] };
+  }
+  return item;
 }

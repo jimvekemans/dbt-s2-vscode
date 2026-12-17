@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { ActionsTree } from "./actions";
 import { Binaries } from "./binaries";
 import { Bookmarks } from "./bookmarks";
 import { ChangePlaces } from "./changes";
@@ -51,6 +52,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const refactors = new FileRefactorings(projects, reports);
   const runTargets = new RunTargets(projects, context.workspaceState, live);
   const results = new ResultsPanel(context.extensionUri, projects, live, trace, runTargets);
+  const actions = new ActionsTree(projects, () => results.queriesRunning());
+  const plan = new QueryPlan(context.extensionUri, projects);
+  // The trace and the plan are drawn under two rows of the Actions tree.
+  actions.add(trace);
+  actions.add(plan);
   // Each needs the other: the sources offer to convert the models that read them, and a conversion offers to declare its tables.
   const converts: Converts = new Converts(projects, (server, tables) => sources.declareTables(server, tables));
   const sources: Sources = new Sources(context.extensionUri, projects, (server, uris) => converts.convertModels(server, uris));
@@ -66,9 +72,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     reports,
     new StatusBar(projects, reports),
     live,
+    actions,
+    results.onDidChangeQueries(() => actions.refresh()),
     trace,
     new Checks(projects),
-    new QueryPlan(context.extensionUri, projects),
+    plan,
     runTargets,
     results,
     new Bookmarks(projects, context.workspaceState, () => results.shownResult()),

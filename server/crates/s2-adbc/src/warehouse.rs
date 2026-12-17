@@ -1,6 +1,7 @@
-//! `AdbcWarehouse`: two lazily opened sessions, one statement at a time on each.
+//! `AdbcWarehouse`: one lazily opened session per channel (interactive, metadata and
+//! one per query lane), one statement at a time on each.
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use arrow::datatypes::SchemaRef;
@@ -9,7 +10,7 @@ use dbt_adbc::{Connection, Database, Statement};
 use s2_warehouse::{
     CancelOutcome, Channel, Collected, ConnectionDetails, ConversionLevel, QueryLimits,
     QueryResult, ReadOnlySql, ResultCollector, ResultShape, SessionSetup, StoppedBy,
-    Warehouse, WarehouseError, WarehouseIdentity, check_reading_answer,
+    TimeLimit, Warehouse, WarehouseError, WarehouseIdentity, check_reading_answer,
     check_string_rules, identify_statement, reading_check_statement,
 };
 
@@ -21,6 +22,7 @@ use crate::uri::{ConnectionPlan, prepare_connection};
 
 /// Describe and session setup have no limits of their own.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+const SETUP_LIMIT: TimeLimit = TimeLimit::Within(SETUP_TIMEOUT);
 pub(crate) type SharedConnection = Arc<Mutex<Box<dyn Connection>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +36,8 @@ pub struct AdbcWarehouse {
     database: Box<dyn Database>,
     details: ConnectionDetails,
     setup: SessionSetup,
-    sessions: [SessionSlot; 2],
+    /// One per channel, in the order of `Channel::ALL`.
+    sessions: [SessionSlot; Channel::ALL.len()],
     timings: ConnectTimings,
 }
 
@@ -60,7 +63,9 @@ mod run {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{SharedConnection, lock, wait};
+    use s2_warehouse::TimeLimit;
+
+    use super::{SharedConnection, lock, wait, wait_for_change};
 
     /// While a stop is pending, the cancel is sent again this often: a cancel that
     /// reaches the server before the statement does finds nothing to kill.
@@ -116,17 +121,23 @@ mod run {
         }
 
         /// Runs on its own thread: stops the statement at its timeout, and repeats the
-        /// cancel while a stop is pending and the statement has not ended.
-        fn watch(&self, timeout: Duration) {
+        /// cancel while a stop is pending and the statement has not ended. With no
+        /// time limit it waits for the end or a stop.
+        fn watch(&self, timeout: TimeLimit) {
             let started = Instant::now();
             let mut state = lock(&self.state);
             while !state.done && state.stop.is_none() {
-                let left = timeout.saturating_sub(started.elapsed());
-                if left.is_zero() {
-                    state.stop = Some(StopRequest::Timeout(started.elapsed()));
-                    break;
-                }
-                state = wait(&self.wake, state, left);
+                state = match timeout.within() {
+                    None => wait_for_change(&self.wake, state),
+                    Some(timeout) => {
+                        let left = timeout.saturating_sub(started.elapsed());
+                        if left.is_zero() {
+                            state.stop = Some(StopRequest::Timeout(started.elapsed()));
+                            break;
+                        }
+                        wait(&self.wake, state, left)
+                    }
+                };
             }
             while !state.done {
                 drop(state);
@@ -145,7 +156,7 @@ mod run {
     pub(crate) fn run_watched<T>(
         running: &Mutex<Option<Arc<RunControl>>>,
         control: &Arc<RunControl>,
-        timeout: Duration,
+        timeout: TimeLimit,
         work: impl FnOnce() -> T,
     ) -> T {
         struct Finish<'a> {
@@ -212,10 +223,7 @@ impl AdbcWarehouse {
             database,
             details: details.clone(),
             setup: setup.clone(),
-            sessions: [
-                SessionSlot::new(Channel::Interactive),
-                SessionSlot::new(Channel::Metadata),
-            ],
+            sessions: Channel::ALL.map(SessionSlot::new),
             timings,
         })
     }
@@ -243,7 +251,7 @@ impl AdbcWarehouse {
     pub fn close_idle_sessions(&self, idle_for: Duration) -> usize {
         let mut closed = 0;
         for slot in &self.sessions {
-            let Ok(mut session) = slot.session.try_lock() else {
+            let Some(mut session) = try_lock(&slot.session) else {
                 continue;
             };
             if session
@@ -258,10 +266,7 @@ impl AdbcWarehouse {
     }
 
     fn slot(&self, channel: Channel) -> &SessionSlot {
-        match channel {
-            Channel::Interactive => &self.sessions[0],
-            Channel::Metadata => &self.sessions[1],
-        }
+        &self.sessions[channel.index()]
     }
 
     fn ensure_session<'a>(
@@ -295,7 +300,7 @@ impl AdbcWarehouse {
             slot,
             &connection,
             identify.as_str(),
-            SETUP_TIMEOUT,
+            SETUP_LIMIT,
             |statement, control| read_result(statement, control, &limits),
         )?;
         let identity = WarehouseIdentity::read(&result)?;
@@ -307,7 +312,7 @@ impl AdbcWarehouse {
                 slot,
                 &connection,
                 setup.as_str(),
-                SETUP_TIMEOUT,
+                SETUP_LIMIT,
                 |statement, _| {
                     statement
                         .execute_update()
@@ -339,7 +344,7 @@ impl AdbcWarehouse {
                 slot,
                 connection,
                 check.as_str(),
-                SETUP_TIMEOUT,
+                SETUP_LIMIT,
                 |statement, control| read_result(statement, control, &limits),
             )
             .map_err(|error| match error {
@@ -364,7 +369,7 @@ impl AdbcWarehouse {
         &self,
         channel: Channel,
         (kind, sql): (&str, &str),
-        timeout: Duration,
+        timeout: TimeLimit,
         work: impl FnOnce(&mut dyn Statement, &RunControl) -> Result<T, Failure>,
     ) -> Result<T, WarehouseError> {
         let slot = self.slot(channel);
@@ -385,7 +390,7 @@ impl AdbcWarehouse {
         slot: &SessionSlot,
         connection: &SharedConnection,
         sql: &str,
-        timeout: Duration,
+        timeout: TimeLimit,
         work: impl FnOnce(&mut dyn Statement, &RunControl) -> Result<T, Failure>,
     ) -> Result<T, WarehouseError> {
         let mut statement = lock(connection)
@@ -459,7 +464,7 @@ impl Warehouse for AdbcWarehouse {
         self.run_on_session(
             channel,
             (&kind, statement.as_str()),
-            SETUP_TIMEOUT,
+            SETUP_LIMIT,
             |statement, _| {
                 let schema = statement.execute_schema()?;
                 Ok(ResultShape {
@@ -487,6 +492,13 @@ impl Warehouse for AdbcWarehouse {
         for slot in &self.sessions {
             self.cancel_running(slot.channel)?;
             *lock(&slot.session) = None;
+        }
+        Ok(())
+    }
+
+    fn close_session(&self, channel: Channel) -> Result<(), WarehouseError> {
+        if let Some(mut session) = try_lock(&self.slot(channel).session) {
+            *session = None;
         }
         Ok(())
     }
@@ -527,6 +539,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The lock when nobody holds it: a session with a statement running is not free.
+fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 fn wait<'a, T>(
     condvar: &Condvar,
     guard: MutexGuard<'a, T>,
@@ -536,4 +557,14 @@ fn wait<'a, T>(
         .wait_timeout(guard, timeout)
         .map(|(guard, _)| guard)
         .unwrap_or_else(|poisoned| poisoned.into_inner().0)
+}
+
+/// Waits until the condvar is notified, with no time limit.
+fn wait_for_change<'a, T>(
+    condvar: &Condvar,
+    guard: MutexGuard<'a, T>,
+) -> MutexGuard<'a, T> {
+    condvar
+        .wait(guard)
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

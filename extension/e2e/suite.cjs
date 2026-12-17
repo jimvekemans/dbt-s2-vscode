@@ -126,13 +126,68 @@ async function lineageText() {
   );
 }
 
+// ---- the Actions tree: the trace and the plan hang under two of its rows -------------------
+
+/**
+ * Every row of the Actions tree, top to bottom, as `{ index, level, expanded, label, description, text }` (`text` is the label and the description). The tree is a virtual list: only the
+ * rows in sight are in the page, and the trace and the plan sit below twenty others, so the list is scrolled through (see
+ * cdp.listRows) and what each stop showed is put together. A scroll that missed rows, or a tree that was drawn again while
+ * it ran, is read again; the error says so when the rows still have a gap.
+ */
+async function actionRows() {
+  let read;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    read = await cdp.listRows("Actions");
+    if (read?.whole) return read.rows;
+    await sleep(300);
+  }
+  throw new Error(read ? `the rows of the Actions tree have a gap: indexes ${read.rows.map((r) => r.index).join(",")}` : "no Actions tree in the side bar");
+}
+
+/**
+ * The row with this label (its description is another matter), and the rows below it: every row deeper than it, down to the
+ * next that is not. Undefined when no row has the label.
+ */
+function rowsBelow(rows, label) {
+  const at = rows.findIndex((r) => r.label === label);
+  if (at < 0) return undefined;
+  const row = rows[at];
+  const below = [];
+  for (const next of rows.slice(at + 1)) {
+    if (next.level <= row.level) break;
+    below.push(next);
+  }
+  return { row, below };
+}
+
+/** The rows under the Trace Column row now, one line each and indented by depth; empty while there are none or the row is shut. */
 async function columnTraceText() {
-  return (
-    (await cdp.workbench(`(() => {
-      const pane = [...document.querySelectorAll('.pane')].find(p => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes('COLUMN TRACE'));
-      return pane ? (pane.querySelector('.monaco-list-rows')?.innerText || pane.querySelector('.pane-body')?.innerText || '') : '';
-    })()`)) ?? ""
-  );
+  const found = rowsBelow(await actionRows(), "Trace Column");
+  if (!found) return "";
+  return found.below.map((r) => `${"  ".repeat(r.level - found.row.level - 1)}${r.text}`).join("\n");
+}
+
+/** Puts the keyboard focus of the Actions tree on the row of this index: Home, then Down; the list scrolls to the row. */
+async function focusActionRow(index) {
+  await vscode.commands.executeCommand("dbtS2.actions.focus");
+  await sleep(200);
+  await cdp.press("Home", "Home", 36);
+  for (let i = 0; i < index; i++) await cdp.press("ArrowDown", "ArrowDown", 40);
+  await sleep(150);
+}
+
+/** Opens the first `count` shut rows under the Trace Column row, one at a time, as the arrow key does; returns how many it opened. */
+async function openTraceLevels(count) {
+  let opened = 0;
+  for (; opened < count; opened++) {
+    const found = rowsBelow(await actionRows(), "Trace Column");
+    const next = found?.below.find((r) => r.expanded === "false");
+    if (!next) break;
+    await focusActionRow(next.index);
+    await cdp.press("ArrowRight", "ArrowRight", 39);
+    await sleep(600);
+  }
+  return opened;
 }
 
 // ---- editor helpers ------------------------------------------------------------------
@@ -294,19 +349,15 @@ async function runScene(scene) {
           const text = await waitFor(async () => {
             const t = await columnTraceText();
             return t && !/Put the cursor on a column/.test(t) && !/^\s*Loading/.test(t) ? t : undefined;
-          }, 10000, "Column Trace to fill");
-          if (s.expand) {
-            await vscode.commands.executeCommand("dbtS2.columnTrace.focus");
-            for (let i = 0; i < s.expand; i++) await cdp.press("ArrowRight", "ArrowRight", 39), await sleep(150), await cdp.press("ArrowDown", "ArrowDown", 40);
-            await sleep(800);
-          }
+          }, 10000, "the trace under Trace Column to fill");
+          const opened = s.expand ? await openTraceLevels(s.expand) : 0;
           await sleep(500);
           const shotName = shot(label);
           const full = await columnTraceText();
           fs.writeFileSync(path.join(OUT, `${slug(label)}.txt`), full);
-          for (const want of s.expectContains ?? []) check(full.includes(want), `Column Trace lacks "${want}"`);
-          for (const unwanted of s.expectAbsent ?? []) check(!full.includes(unwanted), `Column Trace still shows "${unwanted}"`);
-          return { rows: full.split("\n").length, shot: shotName, first: text.split("\n").slice(0, 3) };
+          for (const want of s.expectContains ?? []) check(full.includes(want), `the trace under Trace Column lacks "${want}"`);
+          for (const unwanted of s.expectAbsent ?? []) check(!full.includes(unwanted), `the trace under Trace Column still shows "${unwanted}"`);
+          return { rows: full.split("\n").length, opened, shot: shotName, first: text.split("\n").slice(0, 3) };
         }
         case "lineage": {
           await vscode.commands.executeCommand("dbtS2.showLineage");
@@ -888,7 +939,28 @@ const targetLabel = () =>
 const clickTargetLabel = () =>
   cdp.workbench("(() => { const e = [...document.querySelectorAll('.statusbar [aria-label]')].find(e => (e.getAttribute('aria-label') || '').startsWith('dbt S2 SQL target') && e.offsetParent !== null); const a = e && (e.matches('a') ? e : e.querySelector('a') ?? e); if (!a) return false; a.click(); return true; })()");
 
-/** What the server wrote to its statement log so far, oldest first: `channel` is `interactive`, `metadata`, ... */
+/**
+ * Whether an entry of the statement log is of the user's own work: the `interactive` channel (checks on save, explains, profiles)
+ * or one of the four lanes, `query 1` to `query 4`, on which a preview, a scratch statement and a file run each run. The other
+ * channel, `metadata`, is dbt S2's own reading.
+ */
+const fromTheUser = (entry) => entry.channel === "interactive" || /^query [1-4]$/.test(entry.channel);
+
+/** What a session writes as it opens, before the statement it was opened for: a lane opens its own the first time it is used. */
+const opensSession = (entry) => entry.head.includes("(new session)");
+
+/** The statements the user's work sent, out of entries of the log: no session's own opening, so that a count is of the statements run. */
+const statementsOf = (entries) => entries.filter((entry) => fromTheUser(entry) && !opensSession(entry));
+
+/**
+ * The session openings in `entries` after which nothing ran on their channel: a session that was opened and left idle. The statement
+ * that a lane opens its session for follows the opening on the lane's channel, so an opening with a statement after it is that
+ * statement's own; one without is a connection nobody asked for.
+ */
+const idleOpenings = (entries) =>
+  entries.filter((entry, at) => opensSession(entry) && !entries.slice(at + 1).some((later) => later.channel === entry.channel && !opensSession(later)));
+
+/** What the server wrote to its statement log so far, oldest first: `channel` is `interactive`, `metadata` or a lane, `query 1` to `query 4`. */
 let statementLogFile;
 async function statementLog() {
   if (!statementLogFile) {
@@ -914,7 +986,7 @@ async function sentSince(before, relation, unasked = false) {
   return waitFor(async () => {
     const dialog = unasked && (await dialogShown());
     if (dialog) throw new Error(`asked: ${dialog.title}`);
-    const fresh = (await statementLog()).slice(before).filter((e) => e.channel === "interactive");
+    const fresh = (await statementLog()).slice(before).filter(fromTheUser);
     return fresh.some((e) => e.sql.includes(relation)) ? fresh : undefined;
   }, 30000, `a statement naming ${relation} in the log`);
 }
@@ -976,6 +1048,88 @@ async function panelWhileAsked() {
   const panel = await waitFor(panelState, 10000, "the Results panel");
   check(!claimsRunning(panel), `the Results panel claims that a statement runs while the question is open: ${JSON.stringify(panel)}`);
   return panel;
+}
+
+// ---- queries side by side: the row of tabs, Keep alive and the four lanes (steps 41 to 43 of liveChecks) ----
+
+/**
+ * The tabs of the Results panel's row of queries, left to right: `label` (`name · 12 s` while it runs, `name · done` after),
+ * `state` (`running`, `done`, `failed`, `cancelled`, `timedOut`, ...), `open`, and the `tip` that says whether it is kept alive.
+ * Empty while the panel holds one query, for no row is drawn then; undefined while the panel is not open.
+ */
+const queryTabs = () =>
+  inResults(`(d) => [...d.querySelectorAll('.query-tabs .qtab')].map((t) => ({
+    label: t.querySelector('.qtab-label').innerText,
+    state: [...t.classList].find((c) => c.startsWith('state-')).slice(6),
+    open: t.classList.contains('open'),
+    tip: t.querySelector('.qtab-main').title,
+    close: t.querySelector('.qtab-close').getAttribute('aria-label'),
+  }))`);
+
+/** The name of a tab: its label up to the dot that the state or the seconds follow. */
+const tabName = (tab) => tab.label.split(" · ")[0];
+const tabNamed = (tabs, name) => (tabs ?? []).find((tab) => tabName(tab) === name);
+const runningTabs = async () => ((await queryTabs()) ?? []).filter((tab) => tab.state === "running");
+
+/** Clicks the tab named `name` (`open`), or its ✕ (`close`); false when the row has no such tab. */
+const clickTab = (name, part) =>
+  inResults(`(d) => {
+    const tab = [...d.querySelectorAll('.query-tabs .qtab')].find((t) => t.querySelector('.qtab-label').innerText.split(' · ')[0] === ${JSON.stringify(name)});
+    const button = tab?.querySelector(${JSON.stringify(part === "close" ? ".qtab-close" : ".qtab-main")});
+    if (!button) return false;
+    button.click();
+    return true;
+  }`);
+
+/** Closes a tab with its ✕ and waits for it to go; a query that runs is cancelled with it. */
+async function closeTab(name) {
+  check(await clickTab(name, "close"), `no ✕ on the tab ${name}`);
+  await waitFor(async () => (tabNamed(await queryTabs(), name) ? undefined : true), 10000, `the tab ${name} to go`);
+}
+
+/** Closes the tabs of the row that are not among `keep`; a single query has no row to close it from, and stays. */
+async function closeTabsExcept(keep) {
+  for (let closed = 0; closed < 12; closed++) {
+    const tabs = (await queryTabs()) ?? [];
+    const extra = tabs.find((tab) => !keep.includes(tabName(tab)));
+    if (!extra) return tabs;
+    await closeTab(tabName(extra));
+  }
+  throw new Error(`more than 12 tabs to close: ${JSON.stringify((await queryTabs())?.map((t) => t.label))}`);
+}
+
+/** Keep alive of the open query: whether the switch is on, and flipping it; undefined and false while the panel shows no such switch. */
+const keepAliveOn = () => inResults("(d) => { const s = d.querySelector('button[role=switch]'); return s ? s.getAttribute('aria-checked') === 'true' : undefined; }");
+const flipKeepAlive = () => inResults("(d) => { const s = d.querySelector('button[role=switch]'); if (!s) return false; s.click(); return true; }");
+
+/** What the open query's running line says: `Running · 14 s · kept alive`, or `· stops at 8 s`; empty when nothing runs in the panel. */
+const runningLine = () => inResults("(d) => d.querySelector('.elapsed')?.innerText ?? ''");
+
+/** The seconds a running line counts, `Running · 1 min 05 s` as 65. */
+function secondsOf(line) {
+  const found = /^Running · (?:(\d+) min (\d+)|([\d.]+)) s/.exec(line);
+  return found ? (found[3] !== undefined ? Number(found[3]) : Number(found[1]) * 60 + Number(found[2])) : undefined;
+}
+
+/** What the problem of the open result says, with the buttons of the panel. */
+const problemShown = () =>
+  inResults("(d) => ({ text: d.querySelector('.problem p')?.innerText ?? '', buttons: [...d.querySelectorAll('button')].map((b) => b.innerText.trim()), header: d.querySelector('.header')?.innerText ?? '' })");
+
+/** A screenshot of the screen as the panel painted it: the frame that a click or a result asks for is not on it yet. */
+async function painted(name) {
+  await sleep(700);
+  return shot(name);
+}
+
+/** Sets `dbtS2.live.timeoutSeconds` for the window while `fn` runs; the setting is as it was after it. */
+async function withTimeLimit(seconds, fn) {
+  const config = vscode.workspace.getConfiguration("dbtS2");
+  await config.update("live.timeoutSeconds", seconds, vscode.ConfigurationTarget.Workspace);
+  try {
+    return await fn();
+  } finally {
+    await config.update("live.timeoutSeconds", undefined, vscode.ConfigurationTarget.Workspace);
+  }
 }
 
 /** Clicks `label` in the menu beside the run button of the editor title. */
@@ -1088,16 +1242,18 @@ async function liveChecks() {
     return { lenses, header, panelWidth, tabs, shot: shot("4 order_payments rows") };
   });
 
-  await step("5 the trace icon of a column header opens Column Trace on that column", async () => {
+  await step("5 the trace icon of a column header traces that column under Trace Column", async () => {
     const clicked = await inResults("(d) => { const h = [...d.querySelectorAll('.head-cell')].find(h => h.querySelector('.head-name')?.innerText === 'paid_amount'); const b = h && h.querySelector('.trace-button'); if (!b) return b === null ? 'no icon' : 'no header'; b.click(); return b.getAttribute('title'); }");
-    check(clicked === "Trace paid_amount in Column Trace", `the paid_amount header: ${clicked}`);
-    const description = await waitFor(
-      () => cdp.workbench("(() => { const p = [...document.querySelectorAll('.pane')].find(p => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes('COLUMN TRACE')); return p?.querySelector('.pane-header .description')?.innerText || ''; })()").then((d) => (d.includes("paid_amount") ? d : undefined)),
-      10000,
-      "Column Trace on paid_amount",
-    );
+    check(clicked === "Trace paid_amount to its sources and uses", `the paid_amount header: ${clicked}`);
+    // The Trace Column row says which column, is open, and has the two ends of the trace below it.
+    const found = await waitFor(async () => {
+      const at = rowsBelow(await actionRows(), "Trace Column");
+      return at && at.row.text.includes("paid_amount") && at.below.some((r) => r.text === "Comes from") ? at : undefined;
+    }, 10000, "the trace of paid_amount under Trace Column");
+    check(found.row.expanded === "true", `the Trace Column row is not open: aria-expanded ${found.row.expanded}`);
+    check(found.below.some((r) => r.text === "Feeds into"), `rows below Trace Column: ${found.below.map((r) => r.text).join(" | ")}`);
     await sleep(800);
-    return { description, trace: (await columnTraceText()).slice(0, 300), shot: shot("5 column trace from header") };
+    return { description: found.row.text, trace: (await columnTraceText()).slice(0, 300), shot: shot("5 column trace from header") };
   });
 
   await step("6 Enter on a cell opens the detail pane", async () => {
@@ -1244,19 +1400,26 @@ async function liveChecks() {
     return { header, lenses, heads, shot: shot("14 scratch run") };
   });
 
-  await step("15 Explain: the plan of customer_orders in Query Plan, flagged steps first, and as a diagram of cards", async () => {
+  await step("15 Explain: the plan of customer_orders under Explain Model, flagged steps first, and as a diagram of cards", async () => {
     await open("models/marts/customer_orders.sql");
     await vscode.commands.executeCommand("dbtS2.explain");
-    const pane = () =>
-      cdp.workbench("(() => { const p = [...document.querySelectorAll('.pane')].find(p => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes('QUERY PLAN')); if (!p) return undefined; return { rows: [...p.querySelectorAll('.monaco-list-row')].map(r => r.innerText.replace(/\\s+/g, ' ').trim()), message: p.querySelector('.message, .tree-explorer-viewlet-tree-view-message')?.innerText || '' }; })()");
+    // The plan is below some twenty other rows of a virtual list: the rows are read by scrolling through it.
     const shown = await waitFor(async () => {
-      const p = await pane();
-      return p && p.rows.some((r) => r.startsWith("Repartition")) ? p : undefined;
-    }, 30000, "the plan in Query Plan");
-    check(shown.rows[0] === "2 steps move rows between leaves", `first row: ${shown.rows[0]}`);
-    check(shown.rows.some((r) => r.startsWith("Broadcast")), `rows: ${shown.rows.join(" | ")}`);
-    check(shown.rows.some((r) => r.startsWith(`ColumnStoreScan ${LIVE_DB}.raw_orders`)), `rows: ${shown.rows.join(" | ")}`);
-    check(/^customer_orders · default · plan · [\d.]+ s · 1 computed on the fly$/.test(shown.message), `the plan's header: ${shown.message}`);
+      const at = rowsBelow(await actionRows(), "Explain Model");
+      return at && at.below.some((r) => r.text.startsWith("Repartition")) ? at : undefined;
+    }, 30000, "the plan under Explain Model");
+    const rows = shown.below.map((r) => r.text);
+    check(shown.row.expanded === "true", `the Explain Model row is not open: aria-expanded ${shown.row.expanded}`);
+    check(shown.row.text.includes("customer_orders"), `the Explain Model row does not say what was explained: ${shown.row.text}`);
+    check(shown.below.every((r) => r.level >= shown.row.level + 1), `rows below Explain Model: ${JSON.stringify(shown.below.map((r) => [r.level, r.text]))}`);
+    // The header of what ran is the first row, then the three commands, then the outline, which starts with the steps that move rows.
+    check(/^customer_orders · default · plan · [\d.]+ s · 1 computed on the fly$/.test(rows[0]), `the plan's header: ${rows[0]}`);
+    check(JSON.stringify(rows.slice(1, 4)) === JSON.stringify(["Show Query Plan Diagram", "Profile", "Open Raw Plan"]), `the plan's commands: ${rows.slice(1, 4).join(" | ")}`);
+    check(shown.below.slice(0, 4).every((r) => r.level === shown.row.level + 1), "the header and the commands are right below the row");
+    check(rows[4] === "2 steps move rows between leaves", `first row of the outline: ${rows[4]}`);
+    check(rows.some((r) => r.startsWith("Broadcast")), `rows: ${rows.join(" | ")}`);
+    check(rows.some((r) => r.startsWith(`ColumnStoreScan ${LIVE_DB}.raw_orders`)), `rows: ${rows.join(" | ")}`);
+    const message = rows[0];
     await sleep(800);
     const treeShot = shot("15 query plan");
     // The diagram: a tab beside the code, one card for each step, flagged ones marked.
@@ -1291,7 +1454,7 @@ async function liveChecks() {
     check(details.fields > 8, `${details.fields} values of the engine`);
     await sleep(500);
     const detailsShot = shot("15 query plan details");
-    return { rows: shown.rows.slice(0, 8), message: shown.message, cards: cards.length, details, shot: treeShot, diagramShot, detailsShot };
+    return { rows: rows.slice(0, 8), message, row: shown.row.text, cards: cards.length, details, shot: treeShot, diagramShot, detailsShot };
   });
 
   await step("15b Explain with unsaved changes: the header says the plan is of the saved version", async () => {
@@ -1302,11 +1465,11 @@ async function liveChecks() {
       await ed.edit((edit) => edit.insert(new vscode.Position(ed.document.lineCount - 1, 0), "-- not saved\n"));
       check(ed.document.isDirty, "the edit left the file clean");
       await vscode.commands.executeCommand("dbtS2.explain");
-      const header = await waitFor(
-        () => cdp.workbench("(() => { const p = [...document.querySelectorAll('.pane')].find(p => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes('QUERY PLAN')); const m = p?.querySelector('.message, .tree-explorer-viewlet-tree-view-message')?.innerText || ''; return m.startsWith('order_payments') ? m : undefined; })()"),
-        30000,
-        "the plan of order_payments",
-      );
+      // The header of what ran is the first row under Explain Model.
+      const header = await waitFor(async () => {
+        const first = rowsBelow(await actionRows(), "Explain Model")?.below[0]?.text ?? "";
+        return first.startsWith("order_payments") ? first : undefined;
+      }, 30000, "the plan of order_payments");
       // The golden's header, whose time is whatever the plan took.
       const [head, tail] = golden("plan-header-unsaved").split("0.1 s");
       check(header.startsWith(head) && header.endsWith(tail) && /^[\d.]+ s$/.test(header.slice(head.length, header.length - tail.length)), `the plan's header: ${header}`);
@@ -1338,7 +1501,6 @@ async function liveChecks() {
   // Scratch SQL on a target of its own (steps 18 to 31): the steps after 16, so Go live comes first.
   const [capped] = golden("result-header-cte-capped").match(/\d+ rows, more exist/);
   const someRows = String.raw`\d[\d,]* rows?(?:, more exist)?`;
-  const interactive = (entries) => entries.filter((e) => e.channel === "interactive");
 
   await step("18 Go live again: no question, the yes for going live was kept", async () => {
     void vscode.commands.executeCommand("dbtS2.goLive");
@@ -1393,8 +1555,9 @@ async function liveChecks() {
     const after = await panelState();
     check(after.header === header && !claimsRunning(after), `the Results panel after the answer: ${JSON.stringify(after)}`);
     check(!(await inResults("(d) => !!d.querySelector('.tone-error')")), "the answer to the replaced run shows a problem");
-    const sent = interactive((await statementLog()).slice(before));
-    check(!sent.some((e) => e.head.includes("new session") || e.sql.startsWith("select order_id, amount")), `the replaced run sent: ${JSON.stringify(sent.map((e) => e.head))}`);
+    const sent = (await statementLog()).slice(before).filter(fromTheUser);
+    // The newer preview may open the session of its own lane; the replaced run opened none that ran nothing, and sent no statement.
+    check(idleOpenings(sent).length === 0 && !sent.some((e) => e.sql.startsWith("select order_id, amount")), `the replaced run sent: ${JSON.stringify(sent.map((e) => e.head))}`);
     return { waiting, header, shot: shotName };
   });
 
@@ -1428,7 +1591,7 @@ async function liveChecks() {
     const closed = await panelState();
     check(!claimsRunning(closed), `the Results panel after closing the question: ${JSON.stringify(closed)}`);
     check(oneSpace(await inResults("(d) => d.querySelector('.state.tone-error')?.innerText")) === oneSpace(notRun), "closing the question did not end in the same message");
-    const sent = interactive((await statementLog()).slice(before));
+    const sent = (await statementLog()).slice(before).filter(fromTheUser);
     check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
     return { question: dialog.title, waiting, said: oneSpace(said), shots: [questionShot, answeredShot] };
   });
@@ -1569,7 +1732,7 @@ async function liveChecks() {
     const dialog = await dialogShown();
     check(!dialog, `a question was asked: ${dialog?.title}`);
     await sleep(1500);
-    const sent = interactive((await statementLog()).slice(before));
+    const sent = (await statementLog()).slice(before).filter(fromTheUser);
     check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
     return { shown: oneSpace(state), shot: shotName };
   });
@@ -1601,7 +1764,7 @@ async function liveChecks() {
     check(oneSpace(said).includes(oneSpace(expected)), `the Results panel reads:\n${said}\n--- expected:\n${expected}`);
     check(!(await dialogShown()), "a question was asked");
     await sleep(1000);
-    const sent = interactive((await statementLog()).slice(before));
+    const sent = (await statementLog()).slice(before).filter(fromTheUser);
     check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
     return { said: oneSpace(said), shots: [inputShot, shotName] };
   });
@@ -1621,7 +1784,7 @@ async function liveChecks() {
     check(oneSpace(said) === "dbt S2: Not run: target nightly not found in profile live_shop", `the Results panel reads: ${said}`);
     check(!(await dialogShown()), "a question was asked");
     await sleep(1000);
-    const sent = interactive((await statementLog()).slice(before));
+    const sent = (await statementLog()).slice(before).filter(fromTheUser);
     check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
     return { said: oneSpace(said), shots: [inputShot, shotName] };
   });
@@ -1634,7 +1797,7 @@ async function liveChecks() {
   const openLoose = async (file) => vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file), { viewColumn: vscode.ViewColumn.One, preview: false });
   const runFileKey = () => pressKeys("Enter", "Enter", 13, SHIFT);
   const analysedBy = new Map();
-  const tabsOfRun = () => inResults("(d) => [...d.querySelectorAll('[role=tab]')].map(t => t.innerText.trim())");
+  const tabsOfRun = () => inResults("(d) => [...d.querySelectorAll('.strip [role=tab]')].map(t => t.innerText.trim())");
   const openEntryHeader = () => inResults("(d) => d.querySelector('.entry-header')?.innerText ?? ''");
 
   /** The statement log is the server's own: its entries, oldest first, read from the file the server names. */
@@ -1779,11 +1942,11 @@ async function liveChecks() {
     check(tabs.length === 2 && /^1 · \d[\d,]* rows?$/.test(tabs[0]) && /^2 · \d[\d,]* rows?$/.test(tabs[1]), `the strip reads ${JSON.stringify(tabs)}`);
     const open = await openEntryHeader();
     check(new RegExp(`^pick\\.sql · line 1 · default · ${someRows} · [\\d.]+ s$`).test(open), `the open entry's header: ${open}`);
-    const sent = (await logOf(server)).slice(before).filter((e) => e.channel === "interactive");
+    const sent = statementsOf((await logOf(server)).slice(before));
     check(sent.length === 2 && sent[0].sql.includes("stg_orders") && sent[1].sql.includes("stg_payments"), `sent: ${JSON.stringify(sent.map((e) => e.sql))}`);
     check(!sent.some((e) => e.sql.includes("three")), "the statement outside the selection was sent");
     // A click on the second entry shows its rows and its statement in the editor.
-    check(await inResults("(d) => { d.querySelectorAll('[role=tab]')[1].click(); return true; }"), "no strip to click");
+    check(await inResults("(d) => { d.querySelectorAll('.strip [role=tab]')[1].click(); return true; }"), "no strip to click");
     await waitForHeader((h) => /^pick\.sql · 2 statements/.test(h), 10000, "the summary again");
     await waitFor(async () => /line 4 ·/.test(await openEntryHeader()), 10000, "the second entry's own header");
     check(vscode.window.activeTextEditor?.document.uri.fsPath === file && pointsAtStatement(vscode.window.activeTextEditor, 3), "the editor does not show the second statement");
@@ -1814,14 +1977,14 @@ async function liveChecks() {
     const tabs = await tabsOfRun();
     const wanted = [/^1 · \d[\d,]* rows?$/, /^2 · \d[\d,]* rows?$/, /^3 · 1 row$/, /^4 · not sent$/, /^5 · failed$/, /^6 · 1 row$/];
     check(tabs.length === 6 && wanted.every((re, i) => re.test(tabs[i])), `the strip reads ${JSON.stringify(tabs)}`);
-    const sent = interactive((await logOf(server)).slice(before));
+    const sent = statementsOf((await logOf(server)).slice(before));
     check(!sent.some((e) => e.sql.includes("audit_copy")), "the refused statement was sent");
     check(sent.filter((e) => /^select/.test(e.sql)).length === 5, `sent ${sent.length}: ${JSON.stringify(sent.map((e) => e.sql.slice(0, 40)))}`);
     const overview = shot("35 six statements, summary");
     // The refused entry says why; the failing one carries SingleStore's code; clicking shows the statement in the editor.
     const stateOfEntry = async (index) => {
-      check(await inResults(`(d) => { d.querySelectorAll('[role=tab]')[${index}].click(); return true; }`), "no strip to click");
-      await waitFor(async () => (await inResults("(d) => d.querySelector('[role=tab][aria-selected=true]')?.id")) === `entry-${index}`, 10000, `entry ${index + 1} to open`);
+      check(await inResults(`(d) => { d.querySelectorAll('.strip [role=tab]')[${index}].click(); return true; }`), "no strip to click");
+      await waitFor(async () => (await inResults("(d) => d.querySelector('.strip [role=tab][aria-selected=true]')?.id")) === `entry-${index}`, 10000, `entry ${index + 1} to open`);
       await sleep(500);
       return { header: await openEntryHeader(), message: await inResults("(d) => d.querySelector('.problem')?.innerText ?? ''") };
     };
@@ -1857,11 +2020,11 @@ async function liveChecks() {
     check(/^1 · \d[\d,]* rows?$/.test(tabs[0]) && tabs[2] === "3 · not run" && tabs[3] === "4 · not run", `the strip reads ${JSON.stringify(tabs)}`);
     const summary = await resultsHeader();
     check(/^slow\.sql · 4 statements · default · 1 succeeded · 1 cancelled · 2 not run · /.test(summary) && /2 not run/.test(summary), `the summary reads ${summary}`);
-    check(await inResults("(d) => { d.querySelectorAll('[role=tab]')[2].click(); return true; }"), "no strip to click");
+    check(await inResults("(d) => { d.querySelectorAll('.strip [role=tab]')[2].click(); return true; }"), "no strip to click");
     await waitFor(async () => /line 3 ·/.test(await openEntryHeader()), 10000, "the third entry");
     const message = await inResults("(d) => d.querySelector('.problem')?.innerText ?? ''");
     check(message === golden("run-cancelled").replace("{n}", "2"), `the third entry reads: ${message}`);
-    const sent = interactive((await logOf(server)).slice(before));
+    const sent = statementsOf((await logOf(server)).slice(before));
     check(sent.length === 2, `sent: ${JSON.stringify(sent.map((e) => e.sql.slice(0, 40)))}`);
     const restarts = api.projects.restarts.slice(restartsAtSelection);
     check(restarts.length === 0, `steps 34 to 36, loose files inside the window, restarted ${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}${r.detail ? ` (${r.detail})` : ""}`))}`);
@@ -1905,7 +2068,7 @@ async function liveChecks() {
     await runFileKey();
     const header = await waitForHeader((h) => /^again\.sql · 2 statements · default · 2 succeeded · [\d.]+ s$/.test(h), 90000, "the run after the restart");
     await settled();
-    const sent = interactive((await logOf(a)).slice(before));
+    const sent = statementsOf((await logOf(a)).slice(before));
     check(sent.length === 2, `sent ${sent.length} after the restart`);
     return { sawOffline, backAfterMs, restart: restarts[0].why, status, header, shot: shot("37 live again after the restart") };
   });
@@ -2012,6 +2175,199 @@ async function liveChecks() {
     await sleep(500);
     return { whileRunning, header, restart: restarts[0].why, shot: shot("40 the run ended before the restart") };
   });
+
+  // ---- queries side by side (steps 41 to 43): the window's own project, and scratch files of its queries/ folder ----
+  const mainServer = () => api.projects.all().find((s) => s.projectDir === vscode.workspace.workspaceFolders[0].uri.fsPath);
+  const made = new Set();
+  /** A scratch file of the window's project. */
+  const scratchFile = (name, sql) => {
+    const file = path.join(mainServer().projectDir, "queries", name);
+    fs.writeFileSync(file, sql);
+    made.add(file);
+    return file;
+  };
+  /** `select sleep(120)` with a name beside it: the query stays on the warehouse until it is ended. */
+  const sleeper = (name, label) => scratchFile(name, `select '${label}' as name, sleep(120) as waited;\n`);
+
+  /** Run Statement at Cursor on the first line of a file, once the server has taken the file for scratch SQL. */
+  const runStatement = async (file) => {
+    const ed = await openLoose(file);
+    await waitFor(async () => (api.projects.routeFor(ed.document)?.scratch === true ? true : undefined), 20000, `${path.basename(file)} to be scratch SQL`);
+    ed.selection = new vscode.Selection(0, 0, 0, 0);
+    await pressKeys("Enter", "Enter", 13, CTRL);
+  };
+
+  /** Ends the query of a tab with the Cancel button of the panel, and waits for the tab to say so. */
+  const cancelTab = async (name) => {
+    check(await clickTab(name, "open"), `no tab ${name}`);
+    await waitFor(async () => ((await runningLine()) ? true : undefined), 10000, `${name} to show that it runs`);
+    check(await clickInResults("Cancel"), `no Cancel button for ${name}`);
+    await waitFor(async () => (tabNamed(await queryTabs(), name)?.state === "cancelled" ? true : undefined), 15000, `${name} to be cancelled`);
+  };
+
+  const onALane = (entry) => /^query [1-4]$/.test(entry?.channel ?? "");
+
+  async function sideBySide() {
+    const server = mainServer();
+    await goLiveHere(server);
+    const before = (await logOf(server)).length;
+    await runStatement(sleeper("sleep_a.sql", "sleeper"));
+    await waitFor(async () => (/^Running line 1 of sleep_a\.sql/.test(await resultsHeader()) ? true : undefined), 20000, "the sleeping query to run");
+    await openLoose(path.join(server.projectDir, "models/marts/order_payments.sql"));
+    await previewModelKey();
+    const rows = /^order_payments · default · 200 rows, more exist · [\d.]+ s$/;
+    const header = await waitForHeader((h) => rows.test(h), 30000, "the rows of the model, while the sleep goes on");
+    await settled();
+    // Only these two: the queries of the steps before are closed.
+    const tabs = await closeTabsExcept(["sleep_a.sql:1", "order_payments"]);
+    check(tabs.length === 2 && tabNamed(tabs, "sleep_a.sql:1")?.state === "running" && tabNamed(tabs, "order_payments")?.state === "done", `the row of tabs: ${JSON.stringify(tabs.map((t) => t.label))}`);
+    check(await clickTab("sleep_a.sql:1", "open"), "no tab for the sleeping query");
+    const running = await waitFor(async () => {
+      const panel = await panelState();
+      return claimsRunning(panel) && /^Running line 1 of sleep_a\.sql/.test(panel.header) ? panel : undefined;
+    }, 10000, "the sleeping query's tab to show it running");
+    const sleepShot = await painted("41 the sleeping query's tab");
+    check(await clickTab("order_payments", "open"), "no tab for the model");
+    await waitForHeader((h) => rows.test(h), 10000, "the model's rows again");
+    await settled();
+    const rowsShot = await painted("41 the model's tab again");
+    const sent = statementsOf((await logOf(server)).slice(before));
+    const [asleep, model] = [sent.find((e) => e.sql.includes("sleep(120)")), sent.find((e) => e.sql.includes("paid_amount"))];
+    check(onALane(asleep) && onALane(model) && asleep.channel !== model.channel, `channels: ${JSON.stringify([asleep?.channel, model?.channel])}`);
+    await cancelTab("sleep_a.sql:1");
+    return { tabs: tabs.map((t) => t.label), header, running: running.header, channels: [asleep.channel, model.channel], shots: [sleepShot, rowsShot] };
+  }
+
+  const LIMIT = 8;
+  const WITHOUT_LIMIT = "Run again without the time limit";
+  const keptAlive = (line) => / · kept alive$/.test(line);
+
+  async function keepAliveRun() {
+    const server = mainServer();
+    const before = (await logOf(server)).length;
+    await runStatement(sleeper("sleep_b.sql", "kept"));
+    await waitFor(async () => (/ · stops at 8 s$/.test(await runningLine()) ? true : undefined), 20000, "the running line to say that it stops at 8 s");
+    check(await flipKeepAlive(), "no Keep alive switch");
+    await waitFor(async () => ((await keepAliveOn()) && keptAlive(await runningLine()) ? true : undefined), 10000, "Keep alive to be on, and the line to say so");
+    const tip = tabNamed(await queryTabs(), "sleep_b.sql:1")?.tip;
+    check(tip === "sleep_b.sql:1: running, kept alive", `the tab's tooltip: ${tip}`);
+    // Well past the limit, and still running.
+    const past = await waitFor(async () => {
+      const seconds = secondsOf(await runningLine());
+      return seconds >= LIMIT + 6 ? seconds : undefined;
+    }, 40000, `the query to run ${LIMIT + 6} s`);
+    check(keptAlive(await runningLine()) && (await keepAliveOn()), `after ${past} s the line reads ${await runningLine()}`);
+    const keptShot = await painted("42 kept alive, past the limit");
+    // Off: the limit counts from the switch.
+    const offAt = Date.now();
+    check(await flipKeepAlive(), "no Keep alive switch");
+    const stops = await waitFor(async () => /stops at (\d+) s$/.exec(await runningLine())?.[1], 10000, "the line to say when it stops");
+    check(Number(stops) >= past + LIMIT - 1, `it says it stops at ${stops} s, a limit of ${LIMIT} s after the switch at ${past} s`);
+    const stopped = await waitFor(async () => {
+      const panel = await problemShown();
+      return / \(time limit\)$/.test(panel.header) ? panel : undefined;
+    }, 40000, "the time limit to stop the query");
+    const took = Date.now() - offAt;
+    check(took >= (LIMIT - 1) * 1000 && took <= (LIMIT + 6) * 1000, `the limit stopped it ${took} ms after the switch, for a limit of ${LIMIT} s`);
+    check(oneSpace(stopped.text).replace(/^Stopped after \d+ s/, "Stopped after 60 s") === oneSpace(golden("preview-time-limit")), `the sentence reads: ${stopped.text}`);
+    check(stopped.buttons.includes(WITHOUT_LIMIT), `the buttons: ${JSON.stringify(stopped.buttons)}`);
+    check(tabNamed(await queryTabs(), "sleep_b.sql:1")?.state === "timedOut", "the tab does not say timed out");
+    const limitShot = await painted("42 stopped by the time limit");
+    check(await clickInResults(WITHOUT_LIMIT), `no ${WITHOUT_LIMIT} button`);
+    await waitFor(async () => ((await keepAliveOn()) && keptAlive(await runningLine()) ? true : undefined), 15000, "the query to run again, kept alive");
+    await waitFor(async () => (secondsOf(await runningLine()) >= LIMIT + 3 ? true : undefined), 30000, "the second run past the limit");
+    check(keptAlive(await runningLine()), `the second run reads ${await runningLine()}`);
+    const againShot = await painted("42 run again without the limit");
+    await vscode.commands.executeCommand("dbtS2.cancelQuery");
+    const ended = await waitForHeader((h) => / · cancelled after [\d.]+ s$/.test(h), 15000, "Cancel Running Query to end it");
+    const sleeps = statementsOf((await logOf(server)).slice(before)).filter((e) => e.sql.includes("'kept'"));
+    check(sleeps.length === 2 && sleeps.every(onALane), `the statements of the query: ${JSON.stringify(sleeps.map((e) => [e.channel, e.sql.slice(0, 30)]))}`);
+    return { limit: LIMIT, pastMs: past, stoppedAfterSwitchMs: took, sentence: stopped.text, ended, channels: sleeps.map((e) => e.channel), shots: [keptShot, limitShot, againShot] };
+  }
+
+  let probes = 0;
+  const PROCESSES =
+    "select count(case when info like '%sleep(%' and info not like '%processlist%' then 1 end) as sleeping, count(case when command = 'Sleep' then 1 end) as idle from information_schema.processlist where user = substring_index(current_user(), '@', 1);\n";
+
+  /** Asks the warehouse through a scratch statement of its own: how many sleeping statements run, how many sessions of the user idle. */
+  async function processes() {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const name = `ps${++probes}.sql`;
+      await runStatement(scratchFile(name, PROCESSES));
+      const answer = await waitFor(async () => {
+        if (new RegExp(`^${name.replace(".", "\\.")} · line 1 · default · 1 row`).test(await resultsHeader())) return "rows";
+        return (await inResults("(d) => d.querySelector('.state.tone-error')?.innerText")) ? "refused" : undefined;
+      }, 30000, `the answer of ${name}`);
+      if (answer === "rows") {
+        const [sleeping, idle] = (await inResults("(d) => [...d.querySelectorAll('[role=gridcell]')].map((c) => Number(c.innerText.replace(/,/g, '')))")) ?? [];
+        check(Number.isInteger(sleeping) && Number.isInteger(idle), `the processlist reads ${sleeping}, ${idle}`);
+        await closeTab(`${name}:1`);
+        return { sleeping, idle };
+      }
+      await sleep(1000);
+    }
+    throw new Error("the processlist was refused six times");
+  }
+
+  async function fourLanes() {
+    const server = mainServer();
+    const files = [1, 2, 3, 4, 5].map((n) => sleeper(`sleep_c${n}.sql`, `c${n}`));
+    await closeTabsExcept([]);
+    const idleBefore = (await processes()).idle;
+    const before = (await logOf(server)).length;
+    for (const [at, file] of files.slice(0, 4).entries()) {
+      await runStatement(file);
+      await waitFor(async () => ((await runningTabs()).length === at + 1 ? true : undefined), 20000, `${at + 1} queries to run`);
+    }
+    await runStatement(files[4]);
+    const refusal = await waitFor(() => inResults("(d) => d.querySelector('.state.tone-error')?.innerText"), 15000, "the fifth query to be refused");
+    check(oneSpace(refusal).includes(oneSpace(golden("queries-all-lanes-taken"))), `the fifth query reads: ${refusal}`);
+    const crowded = (await queryTabs()).map((t) => t.label);
+    check((await runningTabs()).length === 4 && tabNamed(await queryTabs(), "sleep_c5.sql:1")?.state === "failed", `the tabs: ${JSON.stringify(crowded)}`);
+    const refusedShot = await painted("43 the fifth query is refused");
+    check(tabNamed(await queryTabs(), "sleep_c2.sql:1")?.close === "Cancel and close sleep_c2.sql:1", "the ✕ of a running tab does not say that it cancels");
+    check(await clickTab("sleep_c2.sql:1", "close"), "no ✕ on the tab of sleep_c2.sql");
+    await waitFor(async () => (!tabNamed(await queryTabs(), "sleep_c2.sql:1") && (await runningTabs()).length === 3 ? true : undefined), 10000, "the closed tab to go, and three queries to run");
+    await sleep(1500);
+    const middle = await processes();
+    check(middle.sleeping === 3, `the warehouse runs ${middle.sleeping} sleeping statements after the ✕, not 3`);
+    for (const name of ["sleep_c1.sql:1", "sleep_c3.sql:1", "sleep_c4.sql:1"]) await cancelTab(name);
+    await waitFor(async () => ((await runningTabs()).length === 0 ? true : undefined), 15000, "no query to run");
+    check(!claimsRunning(await panelState()), "the panel still claims that a query runs");
+    await sleep(2000);
+    const end = await processes();
+    check(end.sleeping === 0, `the warehouse still runs ${end.sleeping} sleeping statements`);
+    check(end.idle <= idleBefore + 1, `${end.idle} idle sessions of the user, ${idleBefore} before: lanes 2 to 4 keep none`);
+    const sent = statementsOf((await logOf(server)).slice(before));
+    const sleeps = sent.filter((e) => e.sql.includes("sleep(120)"));
+    check(sleeps.length === 4 && sleeps.every(onALane) && new Set(sleeps.map((e) => e.channel)).size === 4, `the sleeping statements: ${JSON.stringify(sleeps.map((e) => [e.channel, e.sql.slice(0, 24)]))}`);
+    return { crowded, refusal: oneSpace(refusal), whileThree: middle, idle: [idleBefore, end.idle], channels: sleeps.map((e) => e.channel), shots: [refusedShot, await painted("43 nothing runs")] };
+  }
+
+  /** The queries, tabs, editors and files a step made go, whatever the step did. */
+  async function cleanUpQueries() {
+    await closeTabsExcept([]);
+    const mine = vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((tab) => made.has(tab.input?.uri?.fsPath));
+    await vscode.window.tabGroups.close(mine);
+    for (const file of made) fs.rmSync(file, { force: true });
+    made.clear();
+  }
+
+  /** A step on queries: the time limit it needs while it runs, then what it made is gone; a failure is on the screenshot before that. */
+  async function queriesStep(name, limit, fn) {
+    try {
+      return await withTimeLimit(limit, fn);
+    } catch (error) {
+      shot(`FAIL ${name}`);
+      throw error;
+    } finally {
+      await cleanUpQueries().catch((error) => say(`[e2e]   cleaning up the queries failed: ${error.message}`));
+    }
+  }
+
+  await step("41 a model preview comes back while a sleeping query runs: two tabs on two lanes, and each tab shows its own query", () => queriesStep("41", 300, sideBySide));
+  await step("42 Keep alive: a query kept alive runs past the time limit; switched off it stops one limit later, and Run again without the time limit keeps it alive", () => queriesStep("42", LIMIT, keepAliveRun));
+  await step("43 four queries run at once, a fifth is refused, the ✕ of a running tab ends its query on the warehouse, and nothing is left running", () => queriesStep("43", 300, fourLanes));
 
   await step("17 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
 }

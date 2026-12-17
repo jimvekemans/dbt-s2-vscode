@@ -6,7 +6,7 @@ import type { PlanResult } from "./generated/PlanResult";
 import { isPlanLocation, panelTitle, parsePlanMessage, viewOf, type PlanHostMessage, type PlanView, type PlanWebviewMessage } from "./planBridge";
 import { PLAN_TEXT, stepKey } from "./planCards";
 
-/** What the diagram's own buttons ask of the Query Plan view. */
+/** What the diagram's own buttons ask of the plan under the Explain row. */
 export interface PlanDiagramActions {
   profile(): void;
   openRaw(): void;

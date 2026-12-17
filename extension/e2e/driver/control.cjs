@@ -175,6 +175,15 @@ const STEPS = {
     }
   },
 
+  /** rows [pane title]: every row of the tree of a pane of the side bar, with its level and whether it is open; scrolls through the list. */
+  async rows(title = "Actions") {
+    const read = await cdp.listRows(title);
+    if (!read) throw new Error(`no tree in a pane titled ${title}`);
+    const mark = { true: "- ", false: "+ ", null: "  " };
+    const lines = read.rows.map((row) => `${String(row.index).padStart(3)} ${"  ".repeat(Math.max(0, row.level - 1))}${mark[row.expanded] ?? "  "}${row.text}`);
+    return `${read.rows.length} rows${read.whole ? "" : ", NOT whole: the scroll missed some"}\n${lines.join("\n")}`;
+  },
+
   /** text [workbench|statusbar|panel|sidebar|editor|code|notifications|webview|<css selector>] */
   async text(scope = "workbench") {
     return bodyText(scope);

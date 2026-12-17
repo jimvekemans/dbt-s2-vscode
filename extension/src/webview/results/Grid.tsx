@@ -312,8 +312,8 @@ export const Grid = memo(function Grid(props: Props) {
                   <button
                     className="trace-button"
                     tabIndex={-1}
-                    title={`Trace ${column.name} in Column Trace`}
-                    aria-label={`Trace ${column.name} in Column Trace`}
+                    title={`Trace ${column.name} to its sources and uses`}
+                    aria-label={`Trace ${column.name} to its sources and uses`}
                     onMouseDown={(event) => event.stopPropagation()}
                     onClick={(event) => {
                       event.stopPropagation();

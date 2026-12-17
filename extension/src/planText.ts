@@ -1,4 +1,4 @@
-// What a plan step reads like in the Query Plan view. No `vscode` import: unit-tested.
+// What a plan step reads like in the outline under the Explain row. No `vscode` import: unit-tested.
 
 import type { PlanStep } from "./generated/PlanStep";
 

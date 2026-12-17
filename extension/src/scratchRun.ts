@@ -92,6 +92,13 @@ export function stateOf(outcome: PreviewOutcome): EntryState {
 
 const count = (entries: readonly RunEntry[], state: EntryState) => entries.filter((entry) => entry.state === state).length;
 
+/** The statement a run that goes on is at, from 1: the one that runs, else the one after those that ended. */
+export function statementAt(entries: readonly Pick<RunEntry, "state">[]): number {
+  const running = entries.findIndex((entry) => entry.state === "running");
+  const finished = entries.filter((entry) => entry.state !== "waiting" && entry.state !== "running").length;
+  return running >= 0 ? running + 1 : Math.min(finished + 1, entries.length);
+}
+
 /**
  * The run's header. Done: file, statements, target, how many succeeded (also when 0), then how many failed, were
  * cancelled, were not sent (the guard refused them) and were not run (the run stopped before them), each only above
@@ -99,12 +106,7 @@ const count = (entries: readonly RunEntry[], state: EntryState) => entries.filte
  */
 export function summaryLine(run: Pick<RunView, "file" | "target" | "entries" | "elapsedMs">): string {
   const { entries } = run;
-  if (run.elapsedMs === undefined) {
-    const running = entries.findIndex((entry) => entry.state === "running");
-    const finished = entries.filter((entry) => entry.state !== "waiting" && entry.state !== "running").length;
-    const at = running >= 0 ? running + 1 : Math.min(finished + 1, entries.length);
-    return [run.file, `statement ${at} of ${entries.length}`, run.target].join(" · ");
-  }
+  if (run.elapsedMs === undefined) return [run.file, `statement ${statementAt(entries)} of ${entries.length}`, run.target].join(" · ");
   const parts = [run.file, `${entries.length} statements`, run.target, `${count(entries, "rows")} succeeded`];
   for (const [state, word] of [["failed", "failed"], ["cancelled", "cancelled"], ["notSent", "not sent"], ["notRun", "not run"]] as const) {
     const n = count(entries, state);
@@ -161,6 +163,11 @@ export class ScratchRun {
 
   get open(): number {
     return this.opened;
+  }
+
+  /** When the statement that runs was sent; none while no statement runs. The time limit counts from it. */
+  get runningSince(): number | undefined {
+    return this.entries.find((entry) => entry.state === "running")?.startedAt;
   }
 
   /** Only the user changes it. */

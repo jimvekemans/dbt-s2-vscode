@@ -35,7 +35,9 @@
 #                                  # profile (the question, ref per target, per file, offline); then Shift+Enter on
 #                                  # a file outside the window, a selection, a file with a refused and a failing
 #                                  # statement, and a cancel, in a repository of three projects; a restart that resumes
-#                                  # live, Go Offline during a restart, a restart that waits for a run: 43 steps.
+#                                  # live, Go Offline during a restart, a restart that waits for a run; then queries side by side
+#                                  # (a model preview beside a sleeping query, Keep alive past a time limit of 8 s, four queries
+#                                  # at once and a fifth refused, the ✕ of a running tab): 46 steps.
 #   server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running
 #                                  # running dbt from the editor on a copy of fixtures/edit/running/shop:
 #                                  # a failing build, test problems, Ctrl+C, Show Runs, the question
@@ -64,7 +66,7 @@ IMAGE="dbt-s2-e2e:bookworm"
 VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$EXT/package.json")"
 VSIX="${E2E_VSIX:-$EXT/dbt-s2-linux-x64-$VERSION.vsix}"
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-  sed -n '2,54p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,56p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 SCENARIOS=("$@")

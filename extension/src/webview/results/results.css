@@ -701,3 +701,212 @@ select {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+
+/* The queries of the panel */
+
+/* The toolbar and the body of the open query, under the row of tabs. */
+.query-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* One row that scrolls sideways, and only with two queries or more: eight tabs never wrap or push the rows off the panel. */
+.query-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 0 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+
+/* The word in the tab says how it stands; the left edge, the ring and the dot only help the eye find it. */
+.qtab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 280px;
+  height: 28px;
+  border-bottom: 2px solid transparent;
+  color: var(--vscode-panelTitle-inactiveForeground, var(--muted));
+}
+
+.qtab:hover {
+  background: var(--hover);
+  color: var(--vscode-panelTitle-activeForeground, var(--fg));
+}
+
+.qtab.open {
+  color: var(--vscode-panelTitle-activeForeground, var(--fg));
+  border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--focus));
+}
+
+.qtab.state-failed,
+.qtab.state-timedOut {
+  box-shadow: inset 3px 0 0 var(--error);
+}
+
+.qtab.state-cancelled,
+.qtab.state-notSent,
+.qtab.state-stopped,
+.qtab.state-offline {
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+
+.qtab.unseen .qtab-label {
+  font-weight: 600;
+}
+
+.qtab-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px 0 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.qtab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qtab-close {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 4px 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.qtab:hover .qtab-close,
+.qtab.open .qtab-close,
+.qtab-close:focus-visible {
+  opacity: 1;
+}
+
+.qtab-close:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+  color: var(--fg);
+}
+
+/* A ring with a gap that turns while the query runs; at rest, with reduced motion, it is still the ring with its gap. */
+.spin {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+}
+
+/* A query that ended while another was open: a dot, and its word in bold, until it is opened. */
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--info);
+}
+
+body.vscode-high-contrast .qtab.open {
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--focus));
+  outline-offset: -2px;
+}
+
+/* Keep alive: a real switch, which says on or off by where its knob is. */
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--fg);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.switch:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+}
+
+.switch:focus-visible {
+  outline-offset: 1px;
+}
+
+.switch-track {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 14px;
+  border: 1px solid var(--vscode-checkbox-border, var(--vscode-input-border, var(--muted)));
+  border-radius: 7px;
+  background: var(--vscode-input-background, transparent);
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 100ms ease-out;
+}
+
+.switch[aria-checked="true"] .switch-track {
+  border-color: var(--vscode-button-background);
+  background: var(--vscode-button-background);
+}
+
+.switch[aria-checked="true"] .switch-thumb {
+  transform: translateX(12px);
+  background: var(--vscode-button-foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switch-thumb {
+    transition: none;
+  }
+}
+
+.problem-actions {
+  margin-top: 8px;
+}

@@ -2,6 +2,7 @@
 //! worker, and relays the worker's statuses, snapshots and diagnostics.
 
 mod panel_requests;
+mod query_requests;
 mod refactor_requests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -63,6 +64,7 @@ use crate::buffer::{
     Blocked, BufferOutcome, Scratch, compose_buffer_diagnostics, move_diagnostics,
     move_range,
 };
+use crate::cancel_token::CancelToken;
 use crate::check::{CheckDone, CheckJob, describe_checked_connection};
 use crate::completion::{
     CardContext, CardOf, CompletionRequest, Trigger, describe_card, gather_completion,
@@ -76,6 +78,7 @@ use crate::format::{
     prepare_sqlfmt_command,
 };
 use crate::hover::{HoverInput, Problems, describe_declared_name, find_card};
+use crate::kept_rows::{KeptResults, KeptSlot};
 use crate::lint::prepare_chunk_lens;
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, prepare_response,
@@ -89,8 +92,7 @@ use crate::no_lineage::{describe_project_not_ready, find_no_lineage};
 use crate::paths::{is_below_project, path_from_uri, read_project_text};
 use crate::plan::{PlanJob, PlanOf, prepare_cancelled_plan};
 use crate::preview::{
-    CancelToken, ConnectionSlot, KeptResults, KeptSlot, LiveCommand, PREVIEW_OFFLINE,
-    PreviewJob, SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
+    ConnectionSlot, LiveCommand, PREVIEW_OFFLINE, SharedBuilds, spawn_live_worker,
 };
 use crate::preview::{
     DescribeTargetJob, RunOn, ScratchJob, ScratchRunJob, describe_scratch_file,
@@ -112,6 +114,7 @@ use crate::protocol::{
     StatusPhase, TextAnalysedOutcome, TextAnalysedParams, TextPosition, TextRange,
     TraceLevelParams, TurnOffRuleParams, TurnOffRuleResult, command, method,
 };
+use crate::query_lanes::{QueryAsk, RunningRequests, Seated};
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
     gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
@@ -129,7 +132,7 @@ use crate::run_target::{OtherTarget, ReadCount, RunTargets, TargetPool};
 use crate::scratch::{
     FileRole, check_scratch_text, find_file_role, prepare_project_names,
 };
-use crate::scratch_file_run::plan_run;
+use crate::scratch_file_run::{RunPlan, plan_run};
 use crate::scratch_run::{
     ScratchStatement, find_scratch_statement, gather_scratch_statements,
 };
@@ -144,6 +147,10 @@ use crate::{
     WarehouseConnector,
 };
 use panel_requests::{answer_command_line, answer_lookup};
+use query_requests::{
+    answer_query_notification, cancel_preview, cancel_previews, hand_to_live_worker,
+    is_live_start, is_query_notification, start_live_request,
+};
 use refactor_requests::{is_refactor_request, start_refactor};
 
 /// How long a preview waits for a save of its model to be read.
@@ -185,8 +192,9 @@ struct State {
     failed_saves: BTreeMap<PathBuf, u64>,
     /// Previews waiting for a save of their model to be read.
     waiting: Vec<WaitingPreview>,
-    /// Previews handed to the live worker and not answered yet.
-    running: HashMap<RequestId, Arc<CancelToken>>,
+    /// Requests handed to the live worker and not answered yet, and the lanes the
+    /// queries among them hold.
+    running: RunningRequests,
     next_result_id: u32,
     kept: KeptSlot,
     /// The editor's live connection, read by *Refactor File* for its type check.
@@ -438,7 +446,7 @@ pub fn run(
         saves_sent: 0,
         failed_saves: BTreeMap::new(),
         waiting: Vec::new(),
-        running: HashMap::new(),
+        running: RunningRequests::default(),
         next_result_id: 0,
         kept,
         live_slot,
@@ -532,26 +540,8 @@ fn handle_message(
             cancel_previews(connection, state);
             send(connection, Response::new_ok(request.id, Value::Null));
         }
-        Message::Request(request) if request.method == method::PREVIEW_ROWS => {
-            if let Some(response) = start_preview(connection, state, request) {
-                send(connection, response);
-            }
-        }
-        Message::Request(request)
-            if request.method == method::EXPLAIN_QUERY
-                || request.method == method::PROFILE_QUERY =>
-        {
-            if let Some(response) = start_plan(connection, state, request) {
-                send(connection, response);
-            }
-        }
-        Message::Request(request) if request.method == method::RUN_SCRATCH => {
-            if let Some(response) = start_scratch_run(connection, state, request) {
-                send(connection, response);
-            }
-        }
-        Message::Request(request) if request.method == method::RUN_SCRATCH_FILE => {
-            if let Some(response) = start_scratch_file_run(connection, state, request) {
+        Message::Request(request) if is_live_start(&request) => {
+            if let Some(response) = start_live_request(connection, state, request) {
                 send(connection, response);
             }
         }
@@ -589,6 +579,9 @@ fn handle_message(
             send(connection, response);
         }
         Message::Notification(note) if note.method == "exit" => return true,
+        Message::Notification(note) if is_query_notification(&note) => {
+            answer_query_notification(connection, state, note)
+        }
         Message::Notification(note) if note.method == "$/cancelRequest" => {
             if let Ok(id) =
                 serde_json::from_value::<RequestId>(note.params["id"].clone())
@@ -2248,7 +2241,7 @@ fn gather_document_symbols(
 }
 
 /// Hands the preview to the live worker, or holds it while a save of its model is
-/// being read; `Some` when it is answered at once.
+/// being read; `Some` when it is answered at once. It cancels no other query.
 fn start_preview(
     connection: &Connection,
     state: &mut State,
@@ -2286,20 +2279,13 @@ fn start_preview(
     if let Wait::Refused(sentence) = wait {
         return Some(refuse_unread_save(id, sentence));
     }
-    for (_, token) in state.running.iter() {
-        token.cancel();
-    }
-    let waiting_before = std::mem::take(&mut state.waiting);
-    for older in waiting_before {
-        answer_cancelled(connection, state, older);
-    }
     state.next_result_id += 1;
     let waiting = WaitingPreview {
         id,
+        token: QueryAsk::from(&params).new_token(),
         params,
         path: path.clone(),
         result_id: state.next_result_id,
-        token: Arc::new(CancelToken::default()),
         deadline: Instant::now() + SAVE_WAIT,
     };
     match wait {
@@ -2339,8 +2325,8 @@ fn find_model_to_plan(state: &State, uri: &str) -> Result<PlanOf, Refused> {
     Ok(PlanOf::Model { node, template })
 }
 
-/// Explain or profile on the live worker; replaces any running preview. `Some` when
-/// it is answered at once.
+/// Explain or profile on the live worker; replaces an explain or profile that runs, and
+/// leaves the queries. `Some` when it is answered at once.
 fn start_plan(
     connection: &Connection,
     state: &mut State,
@@ -2418,8 +2404,8 @@ fn start_plan(
         token: Arc::new(CancelToken::default()),
         full_reads: state.full_reads,
     };
-    cancel_previews(connection, state);
-    state.running.insert(id, job.token.clone());
+    cancel_plans(connection, state);
+    state.running.insert_plan(id, job.token.clone());
     match wait {
         Wait::Read => send_plan_job(state, job),
         Wait::Goes | Wait::Refused(_) => {
@@ -2441,13 +2427,9 @@ fn send_plan_job(state: &mut State, job: PlanJob) {
     let _ = state.live_commands.send(LiveCommand::Plan(Box::new(job)));
 }
 
-/// The statement on the line, through the guard here and sent by the live worker;
-/// `Some` when it is answered at once. Replaces any running preview.
-fn start_scratch_run(
-    connection: &Connection,
-    state: &mut State,
-    request: Request,
-) -> Option<Response> {
+/// The statement on the line, through the guard here and sent by the live worker on a
+/// lane of its own; `Some` when it is answered at once. It cancels no other query.
+fn start_scratch_run(state: &mut State, request: Request) -> Option<Response> {
     let id = request.id.clone();
     let failed = |code: ErrorCode, message: String| {
         Some(Response::new_err(id.clone(), code as i32, message))
@@ -2456,16 +2438,9 @@ fn start_scratch_run(
         Ok(params) => params,
         Err((code, message)) => return failed(code, message),
     };
-    let text = read_text_on_screen(state, &params.text_document.uri);
-    let at = Utf16Position {
-        line: params.line,
-        character: params.character,
-    };
-    let statement = match find_scratch_statement(&text, at, state.analysis.as_ref()) {
-        Ok(statement) => statement,
-        Err(none) => {
-            return failed(ErrorCode::RequestFailed, none.describe().to_string());
-        }
+    let (text, statement) = match read_scratch_statement(state, &params) {
+        Ok(found) => found,
+        Err((code, message)) => return failed(code, message),
     };
     let asked = TargetAsked {
         method: method::RUN_SCRATCH,
@@ -2476,36 +2451,55 @@ fn start_scratch_run(
         Ok(run_on) => run_on,
         Err((code, message)) => return failed(code, message),
     };
-    cancel_previews(connection, state);
-    let job = prepare_scratch_job(state, id.clone(), &params, text, statement, run_on);
+    let ask = QueryAsk::from(&params);
+    let seated = match state.running.seat_new(&id, &ask, state.next_result_id + 1) {
+        Ok(seated) => seated,
+        Err(full) => return failed(full.code(), full.to_string()),
+    };
+    let job = prepare_scratch_job(state, seated, &params, text, statement, run_on);
     if let Some(answer) = refuse_scratch_statement(&job.step(&job.statement)) {
+        state.running.remove(&id);
         return Some(respond_with(id, answer));
     }
-    state.running.insert(id, job.token.clone());
     let _ = state
         .live_commands
         .send(LiveCommand::Scratch(Box::new(job)));
     None
 }
 
-/// A run of the selection or the whole file: its statements are found and counted here,
-/// and sent one after another by the live worker.
-fn start_scratch_file_run(
-    connection: &Connection,
-    state: &mut State,
+/// The text on screen, and the statement the cursor is in.
+fn read_scratch_statement(
+    state: &State,
+    params: &ScratchRunParams,
+) -> Result<(String, ScratchStatement), (ErrorCode, String)> {
+    let text = read_text_on_screen(state, &params.text_document.uri);
+    let at = Utf16Position {
+        line: params.line,
+        character: params.character,
+    };
+    match find_scratch_statement(&text, at, state.analysis.as_ref()) {
+        Ok(statement) => Ok((text, statement)),
+        Err(none) => Err((ErrorCode::RequestFailed, none.describe().to_string())),
+    }
+}
+
+/// What a run of a selection or a file runs, and where.
+struct FileRun {
+    params: ScratchFileRunParams,
+    name: String,
+    plan: RunPlan,
+    run_on: RunOn,
+}
+
+/// The statements are found and counted here, and the target is told.
+fn read_file_run(
+    state: &State,
     request: Request,
-) -> Option<Response> {
-    let id = request.id.clone();
-    let failed = |code: ErrorCode, message: String| {
-        Some(Response::new_err(id.clone(), code as i32, message))
-    };
-    let params: ScratchFileRunParams = match read_live_params(state, request) {
-        Ok(params) => params,
-        Err((code, message)) => return failed(code, message),
-    };
+) -> Result<FileRun, (ErrorCode, String)> {
+    let params: ScratchFileRunParams = read_live_params(state, request)?;
     let uri = &params.text_document.uri;
     if let Some(refusal) = refuse_scratch_file(state, uri) {
-        return failed(ErrorCode::RequestFailed, refusal);
+        return Err((ErrorCode::RequestFailed, refusal));
     }
     let text = read_text_on_screen(state, uri);
     let name = describe_scratch_file(uri);
@@ -2514,34 +2508,57 @@ fn start_scratch_file_run(
         .as_ref()
         .map(prepare_project_names)
         .unwrap_or_default();
-    let plan = match plan_run(&text, &name, &params.selections, &names) {
-        Ok(plan) => plan,
-        Err(refusal) => return failed(ErrorCode::RequestFailed, refusal.to_string()),
-    };
+    let plan = plan_run(&text, &name, &params.selections, &names)
+        .map_err(|refusal| (ErrorCode::RequestFailed, refusal.to_string()))?;
     let asked = TargetAsked {
         method: method::RUN_SCRATCH_FILE,
         target: params.target.clone(),
         accepted: params.accepted.clone(),
     };
-    let run_on = match prepare_run_on(state, asked) {
-        Ok(run_on) => run_on,
+    let run_on = prepare_run_on(state, asked)?;
+    Ok(FileRun {
+        params,
+        name,
+        plan,
+        run_on,
+    })
+}
+
+/// A run of the selection or the whole file: its statements are sent one after another by
+/// the live worker, on one lane. It cancels no other query.
+fn start_scratch_file_run(state: &mut State, request: Request) -> Option<Response> {
+    let id = request.id.clone();
+    let failed = |code: ErrorCode, message: String| {
+        Some(Response::new_err(id.clone(), code as i32, message))
+    };
+    let run = match read_file_run(state, request) {
+        Ok(run) => run,
         Err((code, message)) => return failed(code, message),
     };
-    cancel_previews(connection, state);
+    let FileRun {
+        params,
+        name,
+        plan,
+        run_on,
+    } = run;
     let first_result_id = state.next_result_id + 1;
+    let ask = QueryAsk::from(&params);
+    let seated = match state.running.seat_new(&id, &ask, first_result_id) {
+        Ok(seated) => seated,
+        Err(full) => return failed(full.code(), full.to_string()),
+    };
     state.next_result_id += plan.statements.len() as u32;
     let job = ScratchRunJob {
-        id: id.clone(),
+        id: seated.id,
         progress_token: params.progress_token.clone(),
         first_result_id,
         name,
         plan,
         run_on,
         row_limit: params.row_limit.clamp(1, 5_000),
-        timeout_seconds: params.timeout_seconds.clamp(1, 600),
-        token: Arc::new(CancelToken::default()),
+        token: seated.token,
+        seat: seated.seat,
     };
-    state.running.insert(id, job.token.clone());
     let _ = state
         .live_commands
         .send(LiveCommand::ScratchRun(Box::new(job)));
@@ -2635,7 +2652,7 @@ fn prepare_run_on(
 
 fn prepare_scratch_job(
     state: &mut State,
-    id: RequestId,
+    seated: Seated,
     params: &ScratchRunParams,
     text: String,
     statement: ScratchStatement,
@@ -2643,15 +2660,15 @@ fn prepare_scratch_job(
 ) -> ScratchJob {
     state.next_result_id += 1;
     ScratchJob {
-        id,
+        id: seated.id,
         result_id: state.next_result_id,
         name: describe_scratch_file(&params.text_document.uri),
         text,
         statement,
         run_on,
         row_limit: params.row_limit.clamp(1, 5_000),
-        timeout_seconds: params.timeout_seconds.clamp(1, 600),
-        token: Arc::new(CancelToken::default()),
+        token: seated.token,
+        seat: seated.seat,
     }
 }
 
@@ -2707,7 +2724,7 @@ fn start_run_target(state: &mut State, request: Request) -> Option<Response> {
         full_reads: ReadCount(state.full_reads),
         token: Arc::new(CancelToken::default()),
     };
-    state.running.insert(id, job.token.clone());
+    state.running.insert_lookup(id, job.token.clone());
     let _ = state
         .live_commands
         .send(LiveCommand::DescribeTarget(Box::new(job)));
@@ -3086,82 +3103,9 @@ fn refuse_no_lineage(id: RequestId, no_lineage: NoLineage) -> Response {
     }
 }
 
-fn prepare_job(state: &State, waiting: &WaitingPreview) -> Option<PreviewJob> {
-    let analysis = state.analysis.as_ref()?;
-    let node = analysis.node_of_file(&waiting.path)?.clone();
-    let template = analysis
-        .file_index(&node)
-        .map(|file| file.template.as_str().to_string())
-        .unwrap_or_default();
-    Some(PreviewJob {
-        id: waiting.id.clone(),
-        result_id: waiting.result_id,
-        params: waiting.params.clone(),
-        analysis: analysis.clone(),
-        node,
-        template,
-        token: waiting.token.clone(),
-        full_reads: state.full_reads,
-    })
-}
-
-fn hand_to_live_worker(
-    connection: &Connection,
-    state: &mut State,
-    waiting: WaitingPreview,
-) {
-    let Some(job) = prepare_job(state, &waiting) else {
-        let message = "This file is no model of the project any more.".to_string();
-        let response =
-            Response::new_err(waiting.id, ErrorCode::RequestFailed as i32, message);
-        return send(connection, response);
-    };
-    state.running.insert(job.id.clone(), job.token.clone());
-    let _ = state
-        .live_commands
-        .send(LiveCommand::Preview(Box::new(job)));
-}
-
-fn answer_cancelled(connection: &Connection, state: &State, waiting: WaitingPreview) {
-    let target = state
-        .connection
-        .as_ref()
-        .and_then(find_target)
-        .unwrap_or_default();
-    let response = match prepare_job(state, &waiting) {
-        Some(job) => {
-            let result = prepare_cancelled_before_start(&job, &target);
-            respond_with(waiting.id, result)
-        }
-        None => Response::new_err(
-            waiting.id,
-            ErrorCode::RequestCanceled as i32,
-            "cancelled".to_string(),
-        ),
-    };
-    send(connection, response);
-}
-
-/// `$/cancelRequest`: a waiting preview is answered at once, a running one when its
-/// statement has stopped.
-fn cancel_preview(connection: &Connection, state: &mut State, id: &RequestId) {
-    if let Some(position) = state.waiting.iter().position(|waiting| waiting.id == *id) {
-        let waiting = state.waiting.remove(position);
-        return answer_cancelled(connection, state, waiting);
-    }
-    if let Some(token) = state.running.get(id) {
-        token.cancel();
-    }
-    answer_cancelled_plans(connection, state);
-}
-
-fn cancel_previews(connection: &Connection, state: &mut State) {
-    for token in state.running.values() {
-        token.cancel();
-    }
-    for waiting in std::mem::take(&mut state.waiting) {
-        answer_cancelled(connection, state, waiting);
-    }
+/// A new explain or profile cancels the ones that run or wait; the queries go on.
+fn cancel_plans(connection: &Connection, state: &mut State) {
+    state.running.cancel_plans();
     answer_cancelled_plans(connection, state);
 }
 
@@ -3235,13 +3179,13 @@ fn read_cell(state: &State, params: CellTextParams) -> Answer {
         .kept
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let replaced = || {
+    let gone = || {
         Refusal::Plain(
             ErrorCode::RequestFailed,
-            "A newer preview replaced this result.".to_string(),
+            "These rows are no longer kept. Run the query again.".to_string(),
         )
     };
-    let kept = kept.find(params.result_id).ok_or_else(replaced)?;
+    let kept = kept.find(params.result_id).ok_or_else(gone)?;
     let cell = s2_live::read_cell_text(
         &kept.result,
         params.row as usize,

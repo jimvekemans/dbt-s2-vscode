@@ -203,7 +203,23 @@ Cannot preview stg_orders: source shop.raw_orders was not found (no table dbt_s2
 The problem of a preview whose outcome is `timedOut`.
 
 ```
-Stopped after 60 s, the time limit in dbtS2.live.timeoutSeconds. The statement was cancelled on the server.
+Stopped after 60 s, the time limit in dbtS2.live.timeoutSeconds. The statement was cancelled on the server. Switch Keep alive on in the Results panel to run it without the limit.
+```
+
+## queries-all-lanes-taken
+
+The answer, an error, to a preview, a scratch statement or a run that starts while 4 queries run. Nothing is cancelled, and the 4 go on.
+
+```
+4 queries are running. Cancel one, or wait for one to end.
+```
+
+## queries-rows-not-kept
+
+The answer, an error, to a cell whose rows are no longer kept: the query ran again with its name, was closed, or older rows went to make room.
+
+```
+These rows are no longer kept. Run the query again.
 ```
 
 ## preview-size-limit

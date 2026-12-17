@@ -1,249 +1,242 @@
-// Column Trace: where the column under the cursor comes from, and what it feeds.
+// Column trace: where the column under the cursor comes from, and what it feeds, drawn under the Trace Column row of the
+// Actions tree. It follows the cursor while that row is open and the view is on screen.
 
 import * as vscode from "vscode";
+import type { Branch, BranchHost, Presence } from "./branch";
+import { TRACE_ROW } from "./actionsText";
 import { columnAtCursor, type CursorColumn } from "./cursor";
 import type { ColumnRef } from "./generated/ColumnRef";
 import { TRACE_LEVEL } from "./generated/methods";
-import type { TraceDirection } from "./generated/TraceDirection";
-import type { TraceItem } from "./generated/TraceItem";
 import type { TraceLevel } from "./generated/TraceLevel";
 import type { TraceLevelParams } from "./generated/TraceLevelParams";
 import type { ProjectServer, Projects } from "./projects";
-import { isRowUse, labelWords } from "./words";
+import {
+  askFor,
+  columnNodes,
+  failedNode,
+  itemLook,
+  levelNodes,
+  noteNode,
+  rootNodes,
+  sameTrace,
+  traceDescription,
+  TRACE_NO_COLUMN,
+  welcomeNode,
+  type TraceNode,
+  type Tone,
+} from "./traceText";
 
-type Node =
-  | { type: "group"; direction: TraceDirection; columns: ColumnRef[] }
-  | { type: "item"; direction: TraceDirection; item: TraceItem }
-  | { type: "message"; text: string; tooltip?: string; icon: string; color?: string };
+/** `cursor`: the cursor moved; `asked`: the user ran Trace Column, so what is under the cursor is shown even when it says nothing. */
+type Mode = "cursor" | "asked";
 
-const name = (column: ColumnRef) => `${column.display}.${column.column}`;
+const TONE_COLOR: Record<Tone, string | undefined> = {
+  plain: undefined,
+  muted: "descriptionForeground",
+  warning: "problemsWarningIcon.foreground",
+  error: "problemsErrorIcon.foreground",
+};
 
-/** The column an item stands for, to trace one level further. */
-function columnOf(item: TraceItem): ColumnRef | undefined {
-  return item.column === null ? undefined : { node: item.node, display: item.model, column: item.column };
-}
-
-export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Disposable {
-  private readonly changed = new vscode.EventEmitter<Node | undefined>();
-  readonly onDidChangeTreeData = this.changed.event;
-  private readonly view: vscode.TreeView<Node>;
+export class ColumnTrace implements Branch<TraceNode>, vscode.Disposable {
+  readonly rowId = TRACE_ROW;
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChange = this.changed.event;
+  private host: BranchHost | undefined;
   private current: CursorColumn | undefined;
+  /** A sentence in place of a trace: why there is none. */
+  private note: string | undefined;
   private readonly disposables: vscode.Disposable[] = [];
   private timer: NodeJS.Timeout | undefined;
   private sequence = 0;
+  /** Counts the traces: the ids of one trace are not those of the next, so a new trace opens as a new one. */
+  private serial = 0;
   private stale = false;
   private showingNoLineage = false;
+  /** The levels of the trace on screen, by the id of the row they open from: a redraw asks the server nothing. */
+  private readonly levels = new Map<string, Promise<TraceNode[]>>();
 
   constructor(private readonly projects: Projects) {
-    this.view = vscode.window.createTreeView("dbtS2.columnTrace", { treeDataProvider: this, showCollapseAll: true });
     this.disposables.push(
-      this.view,
+      this.changed,
       vscode.window.onDidChangeTextEditorSelection((event) => {
-        if (this.view.visible && event.textEditor === vscode.window.activeTextEditor) this.schedule();
+        if (this.following() && event.textEditor === vscode.window.activeTextEditor) this.schedule();
       }),
-      this.view.onDidChangeVisibility((event) => event.visible && this.schedule()),
       projects.onDidChange((server) => {
         if (server?.status?.phase !== "ready") return;
         if (server === this.current?.server && this.stale) this.refresh();
-        if (this.showingNoLineage && this.view.visible) this.schedule();
+        if (this.showingNoLineage && this.following()) this.schedule();
       }),
       vscode.commands.registerCommand("dbtS2.traceColumn", () => this.traceCursor()),
     );
   }
 
-  private schedule(): void {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.follow(false), 250);
+  attach(host: BranchHost): void {
+    this.host = host;
   }
 
+  presenceChanged(presence: Presence): void {
+    if (presence === "shown") this.schedule();
+  }
+
+  private following(): boolean {
+    return this.host?.presence() === "shown";
+  }
+
+  description(): string | undefined {
+    if (this.current) return traceDescription(this.current.at);
+    return this.note === undefined ? undefined : "";
+  }
+
+  private schedule(): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.follow("cursor"), 250);
+  }
+
+  /** The command: traces the cursor's column, then opens the row so that the answer is in sight. */
   private async traceCursor(): Promise<void> {
-    await vscode.commands.executeCommand("dbtS2.columnTrace.focus");
-    await this.follow(true);
+    await this.follow("asked");
+    await this.host?.open();
   }
 
   /** Follows the cursor; keeps the last trace when the cursor leaves a column, unless asked explicitly. */
-  private async follow(explicit: boolean): Promise<void> {
+  private async follow(mode: Mode): Promise<void> {
     const seq = ++this.sequence;
     const lookup = await columnAtCursor(this.projects, vscode.window.activeTextEditor);
     if (seq !== this.sequence) return;
     if (lookup?.noLineage) {
-      // The message alone: another file's trace below it would read as this file's.
-      this.clear();
-      this.view.message = lookup.noLineage.message;
+      // The sentence alone: another file's trace below it would read as this file's.
+      this.hold(undefined, lookup.noLineage.message);
       this.showingNoLineage = true;
       return;
     }
-    if (!lookup?.at) {
-      if (explicit) {
-        this.clear();
-        this.view.message = "Put the cursor on a column name in a model, then run Trace Column again.";
-      }
-      else if (this.showingNoLineage) this.view.message = undefined;
+    if (lookup?.at) {
       this.showingNoLineage = false;
+      this.traceFound({ server: lookup.server, at: lookup.at }, mode);
       return;
     }
-    const found: CursorColumn = { server: lookup.server, at: lookup.at };
+    if (mode === "asked") this.hold(undefined, TRACE_NO_COLUMN);
+    else if (this.showingNoLineage) this.hold(undefined, undefined);
     this.showingNoLineage = false;
-    const same =
-      this.current &&
-      this.current.at.name === found.at.name &&
-      this.current.at.columns.map(name).join() === found.at.columns.map(name).join();
-    if (same && !explicit) return;
-    this.current = found;
-    this.view.message = undefined;
-    this.stale = found.at.stale;
-    const columns = found.at.columns;
-    this.view.description = found.at.kind === "step" ? `${found.at.name}, inside this model` : name(columns[0]);
-    this.changed.fire(undefined);
+  }
+
+  private traceFound(found: CursorColumn, mode: Mode): void {
+    if (this.current && sameTrace(this.current.at, found.at) && mode === "cursor") return;
+    this.hold(found, undefined);
   }
 
   /** Traces a column named elsewhere, such as a Results column header. */
   async showColumn(server: ProjectServer, column: ColumnRef): Promise<void> {
-    await vscode.commands.executeCommand("dbtS2.columnTrace.focus");
     this.sequence++;
-    this.current = { server, at: { name: column.column, kind: "output", columns: [column], stale: false } };
     this.showingNoLineage = false;
-    this.stale = false;
-    this.view.message = undefined;
-    this.view.description = name(column);
-    this.changed.fire(undefined);
+    this.hold({ server, at: { name: column.column, kind: "output", columns: [column], stale: false } }, undefined);
+    await this.host?.open();
   }
 
-  private clear(): void {
-    this.current = undefined;
-    this.view.description = undefined;
-    this.changed.fire(undefined);
+  /** What is held now: a trace, a sentence in its place, or nothing. The rows are drawn again. */
+  private hold(trace: CursorColumn | undefined, note: string | undefined): void {
+    if (!trace && !this.current && this.note === note) return;
+    // The same column again keeps its ids, so what the user opened stays open; the levels are asked for again all the same.
+    const again = trace && this.current && sameTrace(this.current.at, trace.at);
+    if (!again) this.serial++;
+    this.current = trace;
+    this.note = trace ? undefined : note;
+    this.stale = trace?.at.stale ?? false;
+    this.levels.clear();
+    this.changed.fire();
   }
 
   private refresh(): void {
     this.stale = false;
     if (this.current) this.current = { ...this.current, at: { ...this.current.at, stale: false } };
-    this.changed.fire(undefined);
+    this.levels.clear();
+    this.changed.fire();
   }
 
-  getChildren(node?: Node): vscode.ProviderResult<Node[]> {
-    if (!node) {
-      if (!this.current) return [];
-      const { at } = this.current;
-      const groups: Node[] = [{ type: "group", direction: "upstream", columns: at.columns }];
-      if (at.kind !== "step") groups.push({ type: "group", direction: "downstream", columns: at.columns });
-      if (at.stale)
-        groups.unshift({
-          type: "message",
-          text: "Older than your last save",
-          tooltip: "This refreshes after the project is read again.",
-          icon: "history",
-        });
-      return groups;
-    }
-    if (node.type === "group") {
-      if (node.direction === "upstream" && node.columns.length > 1) {
-        // A step inside the model: list the model columns it is built from.
-        return node.columns.map((column) => ({
-          type: "item",
-          direction: "upstream",
-          item: {
-            node: column.node,
-            model: column.display,
-            column: column.column,
-            layer: null,
-            how: "",
-            note: null,
-            location: null,
-            expandable: true,
-          },
-        }));
-      }
-      return this.level(node.columns[0], node.direction);
-    }
-    if (node.type !== "item") return [];
-    const column = columnOf(node.item);
-    if (column) return this.level(column, node.direction);
-    return [];
+  private base(): string {
+    return `${TRACE_ROW}#${this.serial}`;
   }
 
-  private async level(column: ColumnRef, direction: TraceDirection): Promise<Node[]> {
-    const server: ProjectServer | undefined = this.current?.server;
+  children(node?: TraceNode): TraceNode[] | Promise<TraceNode[]> {
+    if (!node) return this.rootChildren();
+    const known = this.levels.get(node.id);
+    return known ?? this.ask(node);
+  }
+
+  private rootChildren(): TraceNode[] {
+    if (this.current) return rootNodes(this.base(), this.current.at);
+    return [this.note === undefined ? welcomeNode(this.base()) : noteNode(this.base(), this.note)];
+  }
+
+  /** Asks for the level once; a failure is shown in its place and not kept, so that the next time asks again. */
+  private ask(node: TraceNode): Promise<TraceNode[]> {
+    const asked: Promise<TraceNode[]> = this.fetch(node).catch((error: unknown) => {
+      if (this.levels.get(node.id) === asked) this.levels.delete(node.id);
+      return [failedNode(node, error instanceof Error ? error.message : String(error))];
+    });
+    this.levels.set(node.id, asked);
+    return asked;
+  }
+
+  private async fetch(node: TraceNode): Promise<TraceNode[]> {
+    const wanted = askFor(node);
+    if (!wanted) return [];
+    if (wanted.kind === "columns") return columnNodes(node, wanted.columns);
+    const server = this.current?.server;
     if (!server) return [];
-    let level: TraceLevel;
-    try {
-      level = await server.request<TraceLevel>(TRACE_LEVEL, { column, direction } satisfies TraceLevelParams);
-    } catch (error) {
-      return [{ type: "message", text: (error as Error).message, icon: "error", color: "problemsErrorIcon.foreground" }];
-    }
-    const nodes: Node[] = level.items.map((item) => ({ type: "item", direction, item }));
-    if (level.gap) {
-      nodes.push({ type: "message", text: level.gap, tooltip: level.gap, icon: "warning", color: "problemsWarningIcon.foreground" });
-    } else if (nodes.length === 0) {
-      nodes.push({
-        type: "message",
-        text: direction === "upstream" ? "Nothing further upstream" : "Not used by any other model",
-        icon: "circle-slash",
-      });
-    }
-    return nodes;
+    const level = await server.request<TraceLevel>(TRACE_LEVEL, { column: wanted.column, direction: wanted.direction } satisfies TraceLevelParams);
+    return levelNodes(node, wanted.direction, level);
   }
 
-  getTreeItem(node: Node): vscode.TreeItem {
-    if (node.type === "message") {
-      const item = new vscode.TreeItem(node.text, vscode.TreeItemCollapsibleState.None);
-      item.iconPath = new vscode.ThemeIcon(node.icon, node.color ? new vscode.ThemeColor(node.color) : undefined);
-      item.tooltip = node.tooltip;
-      return item;
+  parent(node: TraceNode): TraceNode | undefined {
+    return node.parent;
+  }
+
+  treeItem(node: TraceNode): vscode.TreeItem {
+    switch (node.kind) {
+      case "message":
+        return messageItem(node);
+      case "group":
+        return groupItem(node);
+      case "item":
+        return traceItem(node);
     }
-    if (node.type === "group") {
-      const upstream = node.direction === "upstream";
-      const item = new vscode.TreeItem(upstream ? "Comes from" : "Feeds into", vscode.TreeItemCollapsibleState.Expanded);
-      item.iconPath = new vscode.ThemeIcon(upstream ? "arrow-left" : "arrow-right");
-      item.contextValue = "group";
-      return item;
-    }
-    const t = node.item;
-    const rowUse = t.column === null || isRowUse(t.how);
-    const words = t.how ? labelWords(t.how) : "";
-    const label = t.column ?? t.model;
-    const item = new vscode.TreeItem(
-      label,
-      t.expandable && t.column !== null ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
-    );
-    const details = [t.column === null ? undefined : t.model, words || undefined, t.note ?? undefined].filter(Boolean);
-    item.description = details.join(" · ");
-    item.iconPath = t.note
-      ? new vscode.ThemeIcon("warning", new vscode.ThemeColor("problemsWarningIcon.foreground"))
-      : new vscode.ThemeIcon(rowUse ? "filter" : "symbol-field");
-    const tooltip = new vscode.MarkdownString();
-    tooltip.appendMarkdown(t.column === null ? `**${t.model}**` : `**${t.model}.${t.column}**`);
-    if (words) tooltip.appendMarkdown(` · ${words}`);
-    if (t.layer) tooltip.appendMarkdown(`\n\nIn ${t.layer}`);
-    if (t.column === null) tooltip.appendMarkdown(`\n\n${t.model} uses this column to choose or combine its rows (${words || "filter or join"}).`);
-    if (t.note) tooltip.appendMarkdown(`\n\n$(warning) ${t.note}`);
-    tooltip.supportThemeIcons = true;
-    item.tooltip = tooltip;
-    if (t.location) {
-      item.command = {
-        command: "vscode.open",
-        title: "Open",
-        arguments: [
-          vscode.Uri.parse(t.location.uri),
-          {
-            selection: new vscode.Range(
-              t.location.range.start.line,
-              t.location.range.start.character,
-              t.location.range.end.line,
-              t.location.range.end.character,
-            ),
-            preview: true,
-          } satisfies vscode.TextDocumentShowOptions,
-        ],
-      };
-    }
-    item.accessibilityInformation = { label: [label, ...details].join(", ") };
-    return item;
   }
 
   dispose(): void {
     clearTimeout(this.timer);
     for (const d of this.disposables) d.dispose();
-    this.changed.dispose();
   }
+}
+
+function messageItem(node: Extract<TraceNode, { kind: "message" }>): vscode.TreeItem {
+  const item = new vscode.TreeItem(node.text, vscode.TreeItemCollapsibleState.None);
+  item.id = node.id;
+  const color = TONE_COLOR[node.tone];
+  item.iconPath = new vscode.ThemeIcon(node.icon, color ? new vscode.ThemeColor(color) : undefined);
+  item.tooltip = node.tooltip;
+  return item;
+}
+
+function groupItem(node: Extract<TraceNode, { kind: "group" }>): vscode.TreeItem {
+  const upstream = node.direction === "upstream";
+  const item = new vscode.TreeItem(upstream ? "Comes from" : "Feeds into", vscode.TreeItemCollapsibleState.Expanded);
+  item.id = node.id;
+  item.iconPath = new vscode.ThemeIcon(upstream ? "arrow-left" : "arrow-right");
+  return item;
+}
+
+function traceItem(node: Extract<TraceNode, { kind: "item" }>): vscode.TreeItem {
+  const look = itemLook(node.item);
+  const item = new vscode.TreeItem(look.label, look.opens ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
+  item.id = node.id;
+  item.description = look.description;
+  item.iconPath = new vscode.ThemeIcon(look.icon, look.warns ? new vscode.ThemeColor("problemsWarningIcon.foreground") : undefined);
+  item.tooltip = new vscode.MarkdownString(look.tooltip, true);
+  const { location } = node.item;
+  if (location) {
+    const { start, end } = location.range;
+    const selection = new vscode.Range(start.line, start.character, end.line, end.character);
+    item.command = { command: "vscode.open", title: "Open", arguments: [vscode.Uri.parse(location.uri), { selection, preview: true } satisfies vscode.TextDocumentShowOptions] };
+  }
+  item.accessibilityInformation = { label: look.speech };
+  return item;
 }

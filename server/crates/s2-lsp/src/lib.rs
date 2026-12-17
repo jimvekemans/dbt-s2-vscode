@@ -7,6 +7,7 @@
 
 mod analysis;
 mod buffer;
+mod cancel_token;
 mod check;
 mod completion;
 mod dbt_runs;
@@ -26,6 +27,7 @@ mod errors;
 pub mod format;
 mod hover;
 mod jinja;
+mod kept_rows;
 mod lint;
 mod live;
 mod locks;
@@ -37,6 +39,7 @@ mod paths;
 mod plan;
 mod preview;
 pub mod protocol;
+mod query_lanes;
 mod reading;
 pub mod refactor;
 mod reports;

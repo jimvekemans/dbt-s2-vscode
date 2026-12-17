@@ -1096,3 +1096,54 @@ fn identify_with_a_level_it_cannot_read_still_connects() {
     check_port_contract(&fake);
     assert_eq!(fake.conversion_level(), None);
 }
+
+#[test]
+fn a_lane_is_checked_and_names_a_channel_of_its_own() {
+    assert_eq!(Lane::new(0), Some(Lane::ALL[0]));
+    assert_eq!(Lane::new(QUERY_LANES - 1), Some(Lane::ALL[QUERY_LANES - 1]));
+    assert_eq!(Lane::new(QUERY_LANES), None);
+    let names: Vec<&str> = Lane::ALL
+        .iter()
+        .map(|lane| Channel::Query(*lane).name())
+        .collect();
+    assert_eq!(names, ["query 1", "query 2", "query 3", "query 4"]);
+    let indexes: Vec<usize> =
+        Channel::ALL.iter().map(|channel| channel.index()).collect();
+    assert_eq!(indexes, (0..Channel::ALL.len()).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_time_limit_is_set_lifted_and_read() {
+    let limits = QueryLimits::preview();
+    assert_eq!(limits.timeout.within(), Some(Duration::from_secs(60)));
+    let shorter = limits.timeout(Duration::from_secs(2));
+    assert_eq!(shorter.timeout, TimeLimit::Within(Duration::from_secs(2)));
+    let lifted = shorter.no_time_limit();
+    assert_eq!(lifted.timeout, TimeLimit::Unlimited);
+    assert_eq!(lifted.timeout.within(), None);
+}
+
+#[test]
+fn the_fake_ends_only_a_session_with_nothing_running() {
+    let fake = FakeWarehouse::new();
+    let slow = prepare_read_only_statement("select sleep(30)").unwrap();
+    let first = Channel::Query(Lane::ALL[0]);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| fake.query(&slow, first, &QueryLimits::preview()));
+        while fake.sent().is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fake.close_session(first).unwrap();
+        assert_eq!(fake.closed_sessions(), [], "a statement was running on it");
+        assert_eq!(
+            fake.cancel_running(first).unwrap(),
+            CancelOutcome::Cancelled
+        );
+        assert!(matches!(
+            running.join().unwrap(),
+            Err(WarehouseError::Cancelled)
+        ));
+    });
+    fake.close_session(first).unwrap();
+    assert_eq!(fake.closed_sessions(), [first]);
+}

@@ -23,8 +23,9 @@ use s2_warehouse::{ConnectionDetails, Warehouse};
 use crate::analysis::{
     Analysis, CheckedColumns, FileIndex, RenderIndex, hash_compiled_sql,
 };
+use crate::cancel_token::CancelToken;
 use crate::errors::LiveError;
-use crate::preview::{CancelToken, LiveConnection, prepare_upstream};
+use crate::preview::{LiveConnection, prepare_upstream};
 use crate::protocol::{CheckOutcomeName, CheckParams, CheckResult, ResultColumnType};
 use s2_sql::sqlparser::tokenizer::Token;
 
