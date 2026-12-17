@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.4
 
 Queries that run side by side, a query you can keep alive, and the commands one click away:
 
